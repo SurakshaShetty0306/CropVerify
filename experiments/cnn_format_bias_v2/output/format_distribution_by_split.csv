@@ -1,0 +1,32 @@
+dataset,split,label,format,count,pct_of_split
+CASIA2.0 (Task3 Repaired),train,authentic,.bmp,39,0.91
+CASIA2.0 (Task3 Repaired),train,authentic,.jpg,1814,42.21
+CASIA2.0 (Task3 Repaired),train,manipulated,.jpg,1142,26.57
+CASIA2.0 (Task3 Repaired),train,manipulated,.tif,1303,30.32
+CASIA2.0 (Task3 Repaired),val,authentic,.bmp,1,0.11
+CASIA2.0 (Task3 Repaired),val,authentic,.jpg,606,65.66
+CASIA2.0 (Task3 Repaired),val,manipulated,.jpg,74,8.02
+CASIA2.0 (Task3 Repaired),val,manipulated,.tif,242,26.22
+CASIA2.0 (Task3 Repaired),test,authentic,.bmp,3,0.33
+CASIA2.0 (Task3 Repaired),test,authentic,.jpg,609,65.98
+CASIA2.0 (Task3 Repaired),test,manipulated,.jpg,79,8.56
+CASIA2.0 (Task3 Repaired),test,manipulated,.tif,232,25.14
+CocoGlide (Task3),train,authentic,.png,358,50.0
+CocoGlide (Task3),train,manipulated,.png,358,50.0
+CocoGlide (Task3),val,authentic,.png,77,50.0
+CocoGlide (Task3),val,manipulated,.png,77,50.0
+CocoGlide (Task3),test,authentic,.png,77,50.0
+CocoGlide (Task3),test,manipulated,.png,77,50.0
+IMD2020 (Cached Split),train,authentic,.jpg,290,16.92
+IMD2020 (Cached Split),train,manipulated,.jpg,1293,75.44
+IMD2020 (Cached Split),train,manipulated,.png,131,7.64
+IMD2020 (Cached Split),val,authentic,.jpg,62,17.27
+IMD2020 (Cached Split),val,manipulated,.jpg,267,74.37
+IMD2020 (Cached Split),val,manipulated,.png,30,8.36
+IMD2020 (Cached Split),test,authentic,.jpg,62,17.66
+IMD2020 (Cached Split),test,manipulated,.jpg,253,72.08
+IMD2020 (Cached Split),test,manipulated,.png,36,10.26
+Columbia (Unseen Cross),cross_test,authentic,.tif,183,50.41
+Columbia (Unseen Cross),cross_test,manipulated,.tif,180,49.59
+Coverage (Unseen Cross),cross_test,authentic,.tif,100,50.0
+Coverage (Unseen Cross),cross_test,manipulated,.tif,100,50.0

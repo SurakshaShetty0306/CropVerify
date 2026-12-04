@@ -1,0 +1,3 @@
+case,comparison,rgb_max_abs_diff,srm3_max_abs_diff,srm5_max_abs_diff,ela_max_abs_diff,srm3_mae,srm5_mae,ela_mae,prob_D_unaug,prob_A_cached_aug,prob_B_recomputed_aug,abs_prob_gap_A_vs_B
+bright_plus_flip,A_cached_posthoc_vs_B_consistent_recompute,0.03501,0.09412,0.10196,0.23529,0.03389,0.05406,0.03438,0.8218,0.7587,0.8138,0.0551
+dark_minus,A_cached_posthoc_vs_B_consistent_recompute,0.01751,0.1098,0.11765,0.15686,0.04012,0.06182,0.02562,0.8218,0.8311,0.8332,0.0021

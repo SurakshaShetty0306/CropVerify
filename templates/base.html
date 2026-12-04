@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CropVerify — AI-Assisted Crop Insurance Claim Verification{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js" crossorigin=""></script>
+</head>
+<body>
+<header>
+  <div class="nav-wrap">
+    <a class="brand" href="/">CropVerify<small>AI-Assisted Crop Insurance Claim Verification</small></a>
+    <nav>
+      <a href="/" class="{{ 'active' if tab == 'home' else '' }}">Home</a>
+      {% if current_role == 'farmer' and current_farmer %}
+        <a href="/farmer/dashboard" class="{{ 'active' if tab == 'farmer_dashboard' else '' }}">Farmer Dashboard</a>
+        <a href="/fields" class="{{ 'active' if tab == 'fields' else '' }}">Register Field</a>
+        <a href="/claim/new" class="{{ 'active' if tab == 'claim' else '' }}">Submit Claim</a>
+        <a href="/logout">Logout ({{ current_farmer.name }})</a>
+      {% elif current_role == 'officer' %}
+        <a href="/dashboard" class="{{ 'active' if tab == 'dashboard' else '' }}">Officer Dashboard</a>
+        <a href="/logout">Logout ({{ officer_user }})</a>
+      {% else %}
+        <a href="/login" class="{{ 'active' if tab == 'login' else '' }}">Farmer Login</a>
+        <a href="/officer/login" class="{{ 'active' if tab == 'officer' else '' }}">Officer Portal</a>
+      {% endif %}
+    </nav>
+  </div>
+</header>
+<main>
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

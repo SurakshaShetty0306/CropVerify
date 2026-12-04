@@ -1,0 +1,338 @@
+{% extends "base.html" %}
+{% block title %}Submit Claim — CropVerify{% endblock %}
+{% block content %}
+
+<div class="card" style="border-left:4px solid var(--primary); padding:14px 18px;">
+  <h2 style="margin:0 0 4px;">Submit Crop Insurance Claim</h2>
+  <p class="muted" style="margin:0;">Submit and track crop insurance claims with supporting evidence for verification.</p>
+</div>
+
+{% if not allow_upload %}
+<div class="info">
+  <b>Live Verification Mode:</b> Photos must be captured live in-app together with live phone GPS. Gallery uploads are blocked.
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>1. Claim &amp; Farmer Details</h3>
+  <div class="row-inline">
+    <div>
+      <label for="claimId">Claim ID (optional, auto-generated if blank)</label>
+      <input id="claimId" placeholder="e.g. CLM-2026-001">
+    </div>
+    <div>
+      <label for="farmerName">Farmer Name</label>
+      <input id="farmerName" value="{{ farmer.name if farmer else '' }}" placeholder="e.g. Ramesh Shetty">
+    </div>
+  </div>
+  <div class="row-inline">
+    <div>
+      <label for="district">District</label>
+      <input id="district" value="{{ farmer.district if farmer else '' }}" placeholder="e.g. Udupi">
+    </div>
+    <div>
+      <label for="cropType">Crop Type</label>
+      <select id="cropType">
+        {% set def_crop = (farmer.preferred_crop if farmer and farmer.preferred_crop else 'Paddy') %}
+        {% for crp in ('Paddy', 'Wheat', 'Maize', 'Sugarcane', 'Cotton', 'Groundnut', 'Other') %}
+        <option value="{{ crp }}" {{ 'selected' if def_crop.lower() == crp.lower() else '' }}>{{ crp }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h3>2. GPS Location &amp; Registered Field</h3>
+  {% if fields %}
+  <label for="fieldSelect">Select One of Your Registered Fields</label>
+  <select id="fieldSelect" onchange="pickField()">
+    <option value="">-- Or enter / capture GPS coordinates below --</option>
+    {% for f in fields %}
+    <option value="{{ f.id }}" data-lat="{{ f.center[0] }}" data-lon="{{ f.center[1] }}" data-farmer="{{ f.farmer or '' }}" data-crop="{{ f.crop or 'Paddy' }}" data-corners="{{ f.polygon|length if f.polygon else 0 }}" data-area="{{ f.area_ha if f.area_ha is not none else '' }}" {{ 'selected' if preselect_field_id == f.id else '' }}>
+      {{ f.name }} ({{ f.crop }}, {{ f.polygon|length }} corners{% if f.area_ha %}, {{ f.area_ha }} ha{% endif %})
+    </option>
+    {% endfor %}
+  </select>
+  {% endif %}
+
+  <div style="margin:10px 0;">
+    <button type="button" class="btn-secondary" onclick="fillFieldGps()">Use my current GPS</button>
+    <a href="/fields" class="btn btn-secondary" style="margin-left:6px;">+ Register / Edit field boundary</a>
+  </div>
+  <div class="row-inline">
+    <div>
+      <label for="flat">GPS Latitude</label>
+      <input id="flat" placeholder="e.g. 13.3409">
+    </div>
+    <div>
+      <label for="flon">GPS Longitude</label>
+      <input id="flon" placeholder="e.g. 74.7421">
+    </div>
+  </div>
+  <p id="fieldBoundaryNote" class="muted" style="margin:6px 0 0;">If no registered field polygon is selected, an approximate 30 m buffer around these GPS coordinates is used (not a verified farm boundary).</p>
+</div>
+
+<div class="card">
+  <h3>3. Claim Date &amp; Damage Details</h3>
+  <div class="row-inline">
+    <div>
+      <label for="date">Claim / Damage Date</label>
+      <input type="date" id="date">
+    </div>
+    <div>
+      <label for="cause">Claimed Damage Cause</label>
+      <select id="cause">
+        <option value="Flood / Waterlogging">Flood / Waterlogging</option>
+        <option value="Drought / Dry Spell">Drought / Dry Spell</option>
+        <option value="Cyclone / Lodging">Cyclone / Lodging</option>
+        <option value="Pest / Disease">Pest / Disease</option>
+        <option value="Hailstorm">Hailstorm</option>
+        <option value="Other">Other</option>
+      </select>
+    </div>
+  </div>
+  {% if dev_mode %}
+  <details style="margin-top:10px;">
+    <summary class="muted" style="cursor:pointer;">Offline Testing Only (Dev Mode): paste Sentinel-2 CSV (labeled OFFLINE TEST DATA)</summary>
+    <div style="display:flex; flex-wrap:wrap; gap:8px; margin:8px 0;">
+      <button type="button" class="btn-secondary" style="padding:6px 10px; font-size:0.84rem;" onclick="loadUdupiCsv('kundapura_drop', '13.6180', '74.6980', '2026-10-20')">Load Offline Kundapura Test CSV</button>
+      <button type="button" class="btn-secondary" style="padding:6px 10px; font-size:0.84rem;" onclick="loadUdupiCsv('brahmavar_healthy', '13.4135', '74.7285', '2026-10-20')">Load Offline Brahmavar Test CSV</button>
+    </div>
+    <label for="csvText">CSV with columns <code>date,ndvi,clear_frac</code> (leave blank to fetch live Sentinel-2 automatically)</label>
+    <textarea id="csvText" rows="3" placeholder="Leave blank for live Sentinel-2 satellite retrieval"></textarea>
+  </details>
+  {% else %}
+  <input type="hidden" id="csvText" value="">
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>4. Crop Damage Photograph</h3>
+  <div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+    <button type="button" id="openCamBtn" onclick="startCam()">Open Live Camera</button>
+    <button type="button" id="snapBtn" style="display:none;" onclick="snap()">Capture Photo Now</button>
+    <button type="button" id="retakeBtn" class="btn-secondary" style="display:none;" onclick="retakeCam()">Retake Photo</button>
+    <button type="button" id="closeCamBtn" class="btn-secondary" style="display:none;" onclick="closeCam()">Close Camera</button>
+  </div>
+  <video id="v" autoplay playsinline style="display:none; max-height:340px;"></video>
+  <canvas id="c" style="display:none; max-height:340px;"></canvas>
+
+  {% if allow_upload %}
+  <div style="margin-top:12px; padding-top:12px; border-top:1px dashed var(--border);">
+    <label for="fileIn">Or upload an existing crop photograph (JPEG/PNG, max 15 MB)</label>
+    <input type="file" id="fileIn" accept="image/*" onchange="pickFile(this)">
+    <label style="display:flex; align-items:center; gap:8px; margin-top:8px; font-weight:600; color:var(--text);">
+      <input type="checkbox" id="skipGps" style="width:auto;" checked>
+      Allow uploaded photo even if live device GPS is unavailable (still captures GPS if permitted)
+    </label>
+  </div>
+  {% endif %}
+
+  <p id="picked" class="muted" style="margin-top:8px;">No photo captured or selected yet.</p>
+</div>
+
+<button type="button" style="width:100%; padding:14px; font-size:1.05rem;" onclick="submitClaim()">Submit Claim for Verification</button>
+<p id="msg" class="warn" style="display:none;"></p>
+
+<script>
+const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+let blob = null, src = 'live', stream = null;
+const v = document.getElementById('v'), c = document.getElementById('c');
+const snapBtn = document.getElementById('snapBtn'), retakeBtn = document.getElementById('retakeBtn'), closeCamBtn = document.getElementById('closeCamBtn'), picked = document.getElementById('picked');
+
+function msg(t) {
+  let m = document.getElementById('msg');
+  m.style.display = 'block';
+  m.textContent = t;
+}
+
+function pickField() {
+  let sel = document.getElementById('fieldSelect');
+  let note = document.getElementById('fieldBoundaryNote');
+  if (!sel) return;
+  let opt = sel.options[sel.selectedIndex];
+  if (opt && opt.dataset.lat) {
+    document.getElementById('flat').value = opt.dataset.lat;
+    document.getElementById('flon').value = opt.dataset.lon;
+    if (opt.dataset.farmer && !document.getElementById('farmerName').value.trim()) {
+      document.getElementById('farmerName').value = opt.dataset.farmer;
+    }
+    if (opt.dataset.crop) {
+      let ct = document.getElementById('cropType');
+      for (let o of ct.options) {
+        if (o.value.toLowerCase() === opt.dataset.crop.toLowerCase()) { ct.value = o.value; break; }
+      }
+    }
+    if (note) {
+      let cnt = parseInt(opt.dataset.corners || '0', 10);
+      let area = opt.dataset.area ? (opt.dataset.area + ' ha') : 'area unavailable';
+      if (cnt >= 3) {
+        note.innerHTML = '<b>Verified Registered Polygon Selected:</b> ' + cnt + ' corners (' + area + '). Sentinel-2 NDVI and EXIF/GPS verification will use this saved farm boundary.';
+      } else {
+        note.textContent = 'Selected point has fewer than 3 polygon corners — satellite checks will use an approximate 30 m GPS buffer (not a verified farm boundary).';
+      }
+    }
+  } else if (note) {
+    note.textContent = 'If no registered field polygon is selected, an approximate 30 m buffer around these GPS coordinates is used (not a verified farm boundary).';
+  }
+}
+
+if (document.getElementById('fieldSelect') && document.getElementById('fieldSelect').value) {
+  pickField();
+}
+
+async function loadUdupiCsv(slug, lat, lon, ddate) {
+  let r = await fetch('/udupi-csv/' + slug);
+  if (!r.ok) return msg('Offline test CSV not found.');
+  document.getElementById('csvText').value = await r.text();
+  document.getElementById('flat').value = lat;
+  document.getElementById('flon').value = lon;
+  document.getElementById('date').value = ddate;
+  msg('Loaded offline test CSV (' + slug + '). This will be labeled OFFLINE TEST DATA.');
+}
+
+function getPos() {
+  return new Promise((ok, no) => {
+    if (!navigator.geolocation) return no(new Error('No geolocation'));
+    navigator.geolocation.getCurrentPosition(p => ok(p.coords), no, { enableHighAccuracy: true, timeout: 6000 });
+  });
+}
+
+async function fillFieldGps() {
+  try {
+    let p = await getPos();
+    document.getElementById('flat').value = p.latitude.toFixed(6);
+    document.getElementById('flon').value = p.longitude.toFixed(6);
+  } catch (e) {
+    msg('GPS blocked. Run "python app.py --https" on a phone, or enter coordinates manually.');
+  }
+}
+
+function stopCamStream() {
+  if (stream) {
+    stream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+    stream = null;
+  }
+  v.srcObject = null;
+  v.style.display = 'none';
+  snapBtn.style.display = 'none';
+  closeCamBtn.style.display = 'none';
+}
+
+async function startCam() {
+  try {
+    stopCamStream();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    v.srcObject = stream;
+    v.style.display = 'block';
+    c.style.display = 'none';
+    snapBtn.style.display = 'inline-block';
+    closeCamBtn.style.display = 'inline-block';
+    retakeBtn.style.display = 'none';
+  } catch (e) {
+    stopCamStream();
+    msg('Camera blocked. Phones require HTTPS ("python app.py --https"). On a laptop, allow camera permission or upload an image.');
+  }
+}
+
+function closeCam() {
+  stopCamStream();
+  if (!blob) picked.textContent = 'Camera closed. Open camera or choose a file.';
+}
+
+function snap() {
+  c.width = v.videoWidth || 640;
+  c.height = v.videoHeight || 480;
+  c.getContext('2d').drawImage(v, 0, 0);
+  stopCamStream();
+  c.toBlob(b => {
+    blob = b;
+    src = 'live';
+    c.style.display = 'block';
+    retakeBtn.style.display = 'inline-block';
+    picked.textContent = 'Live camera photo captured (' + Math.round(b.size / 1024) + ' KB).';
+  }, 'image/jpeg', 0.92);
+}
+
+function retakeCam() {
+  blob = null;
+  c.style.display = 'none';
+  retakeBtn.style.display = 'none';
+  picked.textContent = 'Re-opening camera for retake...';
+  startCam();
+}
+
+function pickFile(input) {
+  if (input.files && input.files[0]) {
+    const chosen = input.files[0];
+    if (chosen.size > MAX_PHOTO_BYTES) {
+      input.value = '';
+      blob = null;
+      return msg('Selected file exceeds 15 MB limit. Please choose a smaller JPEG/PNG image.');
+    }
+    stopCamStream();
+    c.style.display = 'none';
+    retakeBtn.style.display = 'none';
+    blob = chosen;
+    src = 'upload';
+    picked.textContent = 'Uploaded photo selected: ' + blob.name + ' (' + Math.round(blob.size / 1024) + ' KB)';
+  }
+}
+
+async function submitClaim() {
+  let flat = document.getElementById('flat').value.trim();
+  let flon = document.getElementById('flon').value.trim();
+  let dateVal = document.getElementById('date').value;
+  if (!blob || !flat || !flon || !dateVal) {
+    return msg('Please provide GPS coordinates, claim date, and a crop photograph.');
+  }
+  if (blob.size > MAX_PHOTO_BYTES) {
+    return msg('Photograph exceeds the 15 MB size limit.');
+  }
+
+  let plat = null, plon = null, pacc = null;
+  let allowNoGps = document.getElementById('skipGps') ? document.getElementById('skipGps').checked : false;
+  try {
+    let p = await getPos();
+    plat = p.latitude; plon = p.longitude;
+    pacc = (typeof p.accuracy === 'number' && Number.isFinite(p.accuracy)) ? p.accuracy : null;
+  } catch (e) {
+    if (!(src === 'upload' && allowNoGps)) {
+      return msg('Live GPS is required. Allow location access (use --https on a phone).');
+    }
+  }
+
+  let f = new FormData();
+  let cid = document.getElementById('claimId').value.trim();
+  if (cid) f.append('claim_id', cid);
+  f.append('farmer_name', document.getElementById('farmerName').value.trim());
+  f.append('district', document.getElementById('district').value.trim());
+  f.append('crop_type', document.getElementById('cropType').value);
+  f.append('photo', blob, blob.name || 'photo.jpg');
+  f.append('field_lat', flat);
+  f.append('field_lon', flon);
+  f.append('damage_date', dateVal);
+  f.append('cause', document.getElementById('cause').value);
+  f.append('source', src);
+  if (plat !== null && plon !== null) {
+    f.append('phone_lat', plat);
+    f.append('phone_lon', plon);
+  }
+  if (pacc !== null) {
+    f.append('phone_accuracy_m', pacc.toFixed(1));
+  }
+  f.append('phone_time', new Date().toISOString());
+  let sel = document.getElementById('fieldSelect');
+  if (sel && sel.value) f.append('field_id', sel.value);
+  let csv = document.getElementById('csvText').value.trim();
+  if (csv) f.append('csv_text', csv);
+
+  msg('Submitting claim and retrieving evidence (may take ~15-30s)...');
+  let r = await fetch('/submit', { method: 'POST', body: f });
+  let j = await r.json();
+  if (j.url) location = j.url;
+  else msg(j.error || 'Submission failed.');
+}
+</script>
+{% endblock %}

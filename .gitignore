@@ -1,0 +1,35 @@
+# Python bytecode & test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local environment secrets & keys (preserve .env.example)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# Unnecessary pre-edit backups
+backups/
+
+# Private runtime user/claim records & uploaded claim media
+data/farmers.json
+data/claims.json
+data/fields.json
+static/uploads/
+
+# Raw dataset archives, memmaps & local logs
+*.zip
+*.tar
+*.dat
+*.log

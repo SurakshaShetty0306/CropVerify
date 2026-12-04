@@ -1,0 +1,7 @@
+flask
+pillow
+numpy
+rasterio
+cryptography
+reportlab
+earthengine-api

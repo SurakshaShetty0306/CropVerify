@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}Farmer Dashboard — CropVerify{% endblock %}
+{% block content %}
+
+<div class="card" style="border-left:4px solid var(--primary);">
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
+    <div>
+      <span class="badge">AI-Assisted Crop Insurance Portal</span>
+      <h2 style="margin:4px 0 2px;">Welcome, {{ farmer.name }}</h2>
+      <p class="muted" style="margin:0;">Mobile: <b>{{ farmer.phone }}</b> | District: <b>{{ farmer.district or '-' }}</b> | Village: <b>{{ farmer.village or '-' }}</b> | Primary Crop: <b>{{ farmer.preferred_crop or 'Paddy' }}</b></p>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:8px;">
+      <a href="/fields" class="btn btn-secondary">Register New Field</a>
+      <a href="/claim/new" class="btn">Submit New Claim</a>
+    </div>
+  </div>
+</div>
+
+{% if profile_saved %}
+  <div class="info">Profile updated successfully.</div>
+{% endif %}
+{% if profile_error %}
+  <div class="warn">{{ profile_error }}</div>
+{% endif %}
+{% if action_needed_count %}
+  <div class="warn">
+    <b>Action Required:</b> {{ action_needed_count }} claim(s) marked <b>Additional Evidence Required</b>. Open the claim report below to view officer remarks.
+  </div>
+{% endif %}
+
+<div class="kpi-grid">
+  <div class="kpi"><div class="val">{{ kpis.fields }}</div><div class="lbl">My Registered Fields</div></div>
+  <div class="kpi"><div class="val">{{ kpis.total_claims }}</div><div class="lbl">Total Submitted Claims</div></div>
+  <div class="kpi"><div class="val">{{ kpis.submitted }}</div><div class="lbl">Awaiting Review (Submitted)</div></div>
+  <div class="kpi"><div class="val">{{ kpis.in_review_or_action }}</div><div class="lbl">In Review / Action Needed</div></div>
+  <div class="kpi"><div class="val" style="color:#14532d;">{{ kpis.approved }}</div><div class="lbl">Approved Claims</div></div>
+  <div class="kpi"><div class="val" style="color:#8c1d1d;">{{ kpis.rejected }}</div><div class="lbl">Rejected Claims</div></div>
+</div>
+
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+    <h3 style="margin:0;">My Registered Fields ({{ fields|length }})</h3>
+    <a href="/fields" class="btn btn-secondary" style="padding:6px 12px; font-size:0.85rem;">+ Register Field</a>
+  </div>
+  {% if fields %}
+  <table>
+    <tr><th>Field Name</th><th>Crop</th><th>Center (Lat, Lon)</th><th>Area</th><th>Actions</th></tr>
+    {% for f in fields %}
+    <tr>
+      <td><b>{{ f.name }}</b><br><span class="muted">{{ f.polygon|length }} boundary corners</span></td>
+      <td>{{ f.crop or 'Paddy' }}</td>
+      <td class="mono">{{ "%.5f"|format(f.center[0]) }}, {{ "%.5f"|format(f.center[1]) }}</td>
+      <td>{{ f.area_ha if f.area_ha is not none else '-' }} ha</td>
+      <td style="display:flex; flex-wrap:wrap; gap:6px;">
+        <a href="/fields?edit={{ f.id }}" class="btn btn-secondary" style="padding:5px 10px; font-size:0.8rem;">Inspect / Edit</a>
+        <a href="/claim/new?field_id={{ f.id }}" class="btn" style="padding:5px 10px; font-size:0.8rem;">Submit Claim</a>
+        <form method="post" action="/fields/{{ f.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete field {{ f.name }}? Existing claims retain their original boundary snapshot.');">
+          <button type="submit" class="btn-secondary" style="padding:5px 10px; font-size:0.8rem;">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+    <p class="muted">You have not registered any agricultural fields yet. <a href="/fields">Register your first field boundary &rarr;</a></p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+    <h3 style="margin:0;">My Previous Claims ({{ claims|length }})</h3>
+    <a href="/claim/new" class="btn" style="padding:6px 12px; font-size:0.85rem;">+ Submit Claim</a>
+  </div>
+  {% if claims %}
+  <table>
+    <tr><th>Claim ID &amp; Submitted</th><th>Field &amp; Damage Date</th><th>Satellite / Evidence</th><th>Review Priority</th><th>Claim Status &amp; Remarks</th><th>Reports</th></tr>
+    {% for r in claims %}
+    {% set sat = r.satellite %}
+    {% set dmode = sat.data_mode or ('UNAVAILABLE DATA' if sat.unavailable else 'LIVE SATELLITE DATA') %}
+    {% set st = r.workflow_status or 'Submitted' %}
+    {% set st_cls = 'Low' if st == 'Approved' else ('High' if st in ('Rejected', 'Additional Evidence Required') else 'Medium') %}
+    <tr>
+      <td><a href="/claim/{{ r.id }}"><b>{{ r.id }}</b></a><br><span class="muted">{{ r.created[:16]|replace('T', ' ') if r.created else '-' }}</span></td>
+      <td>{{ r.field_name or 'Submitted GPS' }}<br><span class="muted">{{ r.crop_type or 'Paddy' }} | Damage: {{ r.damage_date }}</span></td>
+      <td><span class="badge">{{ dmode }}</span><br><span class="muted">{{ sat.trend.status }}{% if sat.mean_ndvi is not none %} | NDVI {{ sat.mean_ndvi }}{% endif %}</span></td>
+      <td><span class="pill {{ r.result.level }}">{{ r.result.review_priority or r.result.level|upper }}</span></td>
+      <td>
+        <span class="pill {{ st_cls }}">{{ st }}</span>
+        {% if r.decision and r.decision != st %}<br><span class="muted">Decision: {{ r.decision }}</span>{% endif %}
+        {% if r.officer_remarks %}<br><span class="muted">Officer Note: {{ r.officer_remarks }}</span>{% endif %}
+      </td>
+      <td style="display:flex; flex-wrap:wrap; gap:6px;">
+        <a href="/claim/{{ r.id }}" class="btn btn-secondary" style="padding:5px 10px; font-size:0.8rem;">View Report</a>
+        <a href="/claim/{{ r.id }}/pdf" class="btn btn-secondary" style="padding:5px 10px; font-size:0.8rem;">PDF</a>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+    <p class="muted">No claims submitted yet. Register a field or <a href="/claim/new">submit your first claim</a>.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <details>
+    <summary style="cursor:pointer; font-weight:700; color:var(--primary-dark);">Update Farmer Profile</summary>
+    <form method="post" action="/farmer/profile" style="margin-top:10px;">
+      <div class="row-inline">
+        <div>
+          <label for="pname">Farmer Name</label>
+          <input id="pname" name="name" value="{{ farmer.name }}" required>
+        </div>
+        <div>
+          <label for="pdistrict">District</label>
+          <input id="pdistrict" name="district" value="{{ farmer.district or '' }}">
+        </div>
+      </div>
+      <div class="row-inline">
+        <div>
+          <label for="pvillage">Village / Hobli</label>
+          <input id="pvillage" name="village" value="{{ farmer.village or '' }}">
+        </div>
+        <div>
+          <label for="pcrop">Primary Crop</label>
+          <input id="pcrop" name="preferred_crop" value="{{ farmer.preferred_crop or 'Paddy' }}">
+        </div>
+      </div>
+      <button type="submit" style="margin-top:10px;">Save Profile Changes</button>
+    </form>
+  </details>
+</div>
+{% endblock %}

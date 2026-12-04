@@ -1,0 +1,675 @@
+{% extends "base.html" %}
+{% block title %}Claim {{ c.id }} — CropVerify{% endblock %}
+{% block content %}
+
+<div class="card" style="border-top:4px solid var(--primary);">
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;">
+    <div>
+      <span class="badge" style="margin-bottom:4px;">AI-Assisted Claim Verification Report</span>
+      <h2 style="margin:2px 0 0;">Claim {{ c.id }} — Combined Evidence Assessment</h2>
+      <p class="muted" style="margin:4px 0 0;">
+        Farmer: <b>{{ c.farmer_name or '-' }}</b> |
+        District: <b>{{ c.district or '-' }}</b> |
+        Crop: <b>{{ c.crop_type or 'Paddy' }}</b> |
+        Damage Date: <b>{{ c.damage_date }}</b>
+        {% if c.cause %} | Cause: <b>{{ c.cause }}</b>{% endif %}
+        {% if c.field_name %} | Field: <b>{{ c.field_name }}</b>{% endif %}
+      </p>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+      <span class="pill {{ c.result.level }}">{{ c.result.review_priority or c.result.level|upper }} PRIORITY ({{ c.result.score }} pts)</span>
+      <a href="/claim/{{ c.id }}/pdf" class="btn">Download PDF Report</a>
+      <a href="/claim/{{ c.id }}/geojson" target="_blank" class="btn btn-secondary">GeoJSON</a>
+    </div>
+  </div>
+
+  {% set sat = c.satellite %}
+  {% set data_mode = sat.data_mode or ('UNAVAILABLE DATA' if sat.unavailable else ('OFFLINE TEST DATA' if sat.simulated else 'LIVE SATELLITE DATA')) %}
+  {% set px_cnt = sat.selected_valid_pixel_count %}
+  <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:14px; margin-top:14px;">
+    <div style="background:#f7faf8; border:1px solid var(--border); border-radius:10px; padding:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px;">
+        <b>Satellite Evidence Summary</b>
+        <span class="badge">{{ data_mode }}</span>
+      </div>
+      <div style="display:flex; gap:10px; align-items:flex-start;">
+        {% if sat.ndvi_map_file %}
+          <img src="/static/uploads/{{ sat.ndvi_map_file }}" alt="NDVI Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border); image-rendering:pixelated;">
+        {% elif sat.rgb_map_file %}
+          <img src="/static/uploads/{{ sat.rgb_map_file }}" alt="Sentinel-2 RGB Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border); image-rendering:pixelated;">
+        {% endif %}
+        <div style="font-size:0.86rem;">
+          <div><b>Source:</b> {{ sat.source }}</div>
+          {% if sat.unavailable %}
+            <div style="color:#8c1d1d;"><b>Status:</b> SATELLITE DATA UNAVAILABLE (0 pts added)</div>
+          {% else %}
+            <div><b>Acquisition:</b> {{ sat.selected_date or '-' }} ({{ sat.selected_quality }})</div>
+            <div><b>Mean NDVI:</b> {{ sat.mean_ndvi if sat.mean_ndvi is not none else '-' }} (min {{ sat.min_ndvi if sat.min_ndvi is not none else '-' }}, max {{ sat.max_ndvi if sat.max_ndvi is not none else '-' }})</div>
+            <div><b>Trend:</b> {{ sat.trend.status }}{% if px_cnt is not none %} | <b>Pixels:</b> {{ px_cnt }}{% endif %}</div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <div style="background:#f7faf8; border:1px solid var(--border); border-radius:10px; padding:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px;">
+        <b>Photo Forensics Summary</b>
+        <span class="badge">{{ c.source|upper }}</span>
+      </div>
+      <div style="display:flex; gap:10px; align-items:flex-start;">
+        <img src="/static/uploads/{{ c.id }}.jpg" alt="Crop Photo Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border);">
+        <div style="font-size:0.86rem;">
+          <div><b>Assessment:</b> {{ c.photo.verdict or '-' }}</div>
+          <div><b>Global ELA:</b> {{ c.photo.ela_score }} (flagged: {{ c.photo.ela_flag }})</div>
+          <div><b>Duplicates:</b> Exact {{ c.photo.exact_duplicate_of or 'none' }} | Near {{ c.photo.near_duplicate_of or 'none' }}</div>
+          <div><b>EXIF GPS / Phone:</b> {{ 'matched' if c.gps.exif_matches_phone else ('mismatch' if c.gps.exif_matches_phone is false else 'n/a') }}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="info" style="margin-top:12px;">
+    <b>Combined Assessment:</b> {{ c.result.combined_summary or c.result.disclaimer }}<br>
+    <b>Manual Officer Verification:</b> {{ c.decision or 'Pending Human Officer Review' }}
+    | <b>Fraud Assessment:</b> <code>{{ c.result.fraud_assessment }}</code>
+    <div class="muted" style="margin-top:3px;">Review priority indicates verification urgency based on available evidence, <b>not</b> a fraud probability. {{ c.result.disclaimer }}</div>
+  </div>
+
+  <h3>Reasons for Review Priority &amp; Evidence Warnings</h3>
+  {% if c.result.reasons %}
+    <ul>
+      {% for r in c.result.reasons %}
+        <li><b>+{{ r.points }} pts:</b> {{ r.text }}</li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted">No review-priority points triggered across photo forensics, GPS, or satellite evidence.</p>
+  {% endif %}
+  {% for n in c.result.notes %}
+    <p class="warn">{{ n }}</p>
+  {% endfor %}
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h3>Interactive GPS &amp; Satellite Map</h3>
+    <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px;">
+      <button type="button" id="btnSatBase" class="btn" style="padding:5px 10px; font-size:0.82rem;">Satellite Basemap</button>
+      <button type="button" id="btnOsmBase" class="btn-secondary" style="padding:5px 10px; font-size:0.82rem;">OpenStreetMap</button>
+      {% if c.satellite.rgb_map_file %}
+      <label style="display:inline-flex; align-items:center; gap:4px; margin:0 0 0 6px; font-size:0.82rem; font-weight:600;">
+        <input type="checkbox" id="chkS2Rgb" style="width:auto;"> Sentinel-2 RGB
+      </label>
+      {% endif %}
+      {% if c.satellite.ndvi_map_file %}
+      <label style="display:inline-flex; align-items:center; gap:4px; margin:0 0 0 6px; font-size:0.82rem; font-weight:600;">
+        <input type="checkbox" id="chkS2Ndvi" style="width:auto;"> Sentinel-2 NDVI
+      </label>
+      {% endif %}
+    </div>
+    <div id="cmap" class="map-box" style="height:340px;"></div>
+    <div style="margin-top:8px; font-size:0.84rem;" class="muted">
+      <b>Legend:</b>
+      Blue dashed circle = <b>Approximate 30 m GPS Buffer</b> (not a verified boundary) |
+      Solid green polygon = <b>Registered Field Boundary</b> (if provided) |
+      Pin = {% if c.field_polygon %}Registered Field Center{% else %}Submitted Field GPS{% endif %} |
+      Blue dot = Submitted Phone GPS | Orange dot = Photo EXIF GPS.
+      Use the buttons above or the top-right layer menu to switch between <b>Satellite Basemap</b> and <b>OpenStreetMap</b>.
+    </div>
+    <p style="margin-top:8px;">
+      <a target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat={{ c.field[0] }}&mlon={{ c.field[1] }}#map=17/{{ c.field[0] }}/{{ c.field[1] }}">Open coordinates in OpenStreetMap &rarr;</a>
+    </p>
+  </div>
+
+  <div class="card">
+    <h3>GPS &amp; Analysis Area</h3>
+    <p>Photo capture mode: <span class="badge">{{ c.source }}</span></p>
+    {% set exif_gps = c.photo.exif.gps if c.photo and c.photo.exif else none %}
+    <table>
+      <tr><th>Check</th><th>Result</th></tr>
+      <tr>
+        <td>{% if c.field_polygon %}Registered Field Center{% else %}Submitted Field GPS{% endif %}</td>
+        <td class="mono">{% if c.field and c.field|length >= 2 %}{{ "%.6f"|format(c.field[0]) }}, {{ "%.6f"|format(c.field[1]) }}{% else %}Not Available{% endif %}</td>
+      </tr>
+      {% if c.submitted_gps and c.submitted_gps|length >= 2 and (c.submitted_gps[0] != c.field[0] or c.submitted_gps[1] != c.field[1]) %}
+      <tr>
+        <td>Submitted Form Field GPS</td>
+        <td class="mono">{{ "%.6f"|format(c.submitted_gps[0]) }}, {{ "%.6f"|format(c.submitted_gps[1]) }}</td>
+      </tr>
+      {% endif %}
+      <tr>
+        <td>Submitted Phone GPS</td>
+        <td class="mono">
+          {% if c.phone and c.phone|length >= 2 %}
+            {{ "%.6f"|format(c.phone[0]) }}, {{ "%.6f"|format(c.phone[1]) }}
+            {% if c.gps and c.gps.get('phone_accuracy_m') is not none %}(accuracy: &plusmn;{{ c.gps.get('phone_accuracy_m') }} m){% endif %}
+            <span class="muted">({{ 'browser location at upload' if c.source == 'upload' else 'live capture' }})</span>
+          {% else %}
+            Not Available
+          {% endif %}
+        </td>
+      </tr>
+      <tr>
+        <td>Photo EXIF GPS</td>
+        <td class="mono">
+          {% if exif_gps and exif_gps|length >= 2 %}
+            {{ "%.6f"|format(exif_gps[0]) }}, {{ "%.6f"|format(exif_gps[1]) }}
+          {% else %}
+            Not Available
+          {% endif %}
+        </td>
+      </tr>
+      <tr><td>Analysis Area</td><td>{% if c.field_polygon %}Verified/Registered Polygon ({{ c.gps.area_ha }} ha) + 30 m point buffer shown separately{% else %}Approximate 30 m GPS buffer only (not a verified farm boundary){% endif %}</td></tr>
+      <tr>
+        <td>Phone-to-Field Distance</td>
+        <td>
+          {% if c.gps.phone_distance_m is not none %}
+            {{ c.gps.phone_distance_m }} m (inside registered field boundary: <b>{{ c.gps.phone_inside }}</b>)
+            {% if c.source == 'upload' and c.gps.phone_inside is false %}
+              <br><span class="muted">Contextual only for gallery uploads (0 distance-penalty points applied).</span>
+            {% endif %}
+          {% else %}
+            Not Available &mdash; Not provided (uploaded without live GPS)
+          {% endif %}
+        </td>
+      </tr>
+      <tr>
+        <td>Photo EXIF GPS inside field</td>
+        <td>
+          {% if c.gps.exif_inside is true %}
+            <span class="pill Low">Location match</span> ({{ c.gps.exif_distance_m }} m from boundary)
+          {% elif c.gps.exif_inside is false %}
+            <span class="pill High">Location mismatch warning</span> ({{ c.gps.exif_distance_m }} m outside field boundary)
+          {% else %}
+            <span class="badge">Location cannot be verified</span> &mdash; Not Available (no EXIF GPS tags; not treated as fraud)
+          {% endif %}
+        </td>
+      </tr>
+      <tr>
+        <td>Photo EXIF vs Phone match</td>
+        <td>
+          {% if c.gps.exif_matches_phone is true %}
+            True (matched{% if c.gps.get('exif_phone_distance_m') is not none %}, {{ c.gps.get('exif_phone_distance_m') }} m apart{% endif %})
+          {% elif c.gps.exif_matches_phone is false %}
+            <span style="color:#8c1d1d;"><b>False &mdash; Coordinate mismatch warning</b>{% if c.gps.get('exif_phone_distance_m') is not none %} ({{ c.gps.get('exif_phone_distance_m') }} m apart){% endif %}</span>
+          {% else %}
+            Not Available
+          {% endif %}
+        </td>
+      </tr>
+      <tr><td>Phone clock within 10 min</td><td>{{ c.gps.time_ok if c.gps.time_ok is not none else 'Not Available' }}</td></tr>
+    </table>
+    <div class="muted" style="margin-top:8px; font-size:0.82rem;">
+      <b>Location Verification Scope:</b> GPS agreement is supporting location evidence only and does not independently prove that the photograph depicts the registered farm.
+    </div>
+    {% if c.source == 'upload' %}
+    <div class="info" style="margin-top:10px; font-size:0.86rem;">
+      <b>Gallery Upload GPS Policy:</b> This claim was uploaded from device storage rather than captured live in-app. Browser phone coordinates reflect where the upload occurred, not necessarily where the crop photograph was taken, so distance from the registered field is kept as contextual evidence (0 distance-penalty points added). Photo EXIF GPS is evaluated independently when available.
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  {% set sat = c.satellite %}
+  {% set data_mode = sat.data_mode or ('UNAVAILABLE DATA' if sat.unavailable else ('OFFLINE TEST DATA' if sat.simulated else 'LIVE SATELLITE DATA')) %}
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+    <h3 style="margin:0;">Satellite Analysis (Sentinel-2 NDVI &amp; SCL Quality)</h3>
+    <span class="pill {{ 'Low' if data_mode == 'LIVE SATELLITE DATA' else ('Medium' if data_mode == 'OFFLINE TEST DATA' else 'High') }}">{{ data_mode }}</span>
+  </div>
+  <p style="margin-top:8px;">
+    Source: <b>{{ sat.source }}</b>
+    {% if sat.collection %} | Collection: <code>{{ sat.collection }}</code>{% endif %}
+    {% if sat.processing_status %} | Status: <code>{{ sat.processing_status }}</code>{% endif %}
+  </p>
+  {% set ag = sat.analysis_geometry or {} %}
+  {% set geom_status = ag.get('status_label') or ('Verified registered polygon' if (c.field_polygon and c.field_polygon|length >= 3) else 'Approximate GPS buffer') %}
+  <p class="muted" style="margin-top:4px;">
+    {% if sat.selected_scene_id %}Scene ID: <code>{{ sat.selected_scene_id }}</code> | {% endif %}
+    Geometry Mode: <span class="badge">{{ geom_status }}</span> &mdash;
+    <b>{{ ag.get('label') or ('Registered Field Polygon' if c.field_polygon else 'Approximate 30 m GPS Buffer (not a verified farm boundary)') }}</b>
+  </p>
+
+  {% if legacy_reflectance_warning %}
+    <div class="warn">
+      <b>Historical Record Notice:</b> This archived claim was processed prior to the Sentinel-2 BOA reflectance offset correction and may display inflated NDVI (~1.0). Stored results and officer decisions are preserved unchanged; controlled re-evaluation may be performed in a separately approved task.
+    </div>
+  {% endif %}
+
+  {% if sat.unavailable %}
+    <div class="warn">
+      <b>SATELLITE DATA UNAVAILABLE:</b> No usable Sentinel-2 observations could be retrieved for this location and date window. No NDVI values were fabricated; manual field verification is required.
+    </div>
+  {% else %}
+    {% set px_cnt = sat.get('selected_valid_pixel_count') %}
+    {% set spatial_cov = sat.get('spatial_coverage') or ('LOW_SAMPLE' if px_cnt is not none and px_cnt < 9 else ('MODERATE_SAMPLE' if px_cnt is not none and px_cnt < 25 else ('ADEQUATE' if px_cnt is not none else 'UNKNOWN'))) %}
+    {% if px_cnt is not none and px_cnt < 9 %}
+    <div class="warn">
+      <b>Very Low Spatial Coverage ({{ px_cnt }} pixel{{ 's' if px_cnt != 1 else '' }}):</b>
+      100% cloud-free pixel validity does not provide adequate field-level spatial coverage. This polygon covers only {{ px_cnt }} Sentinel-2 10 m pixel(s) (minimum 9 pixels / ~0.09 ha recommended); NDVI values may reflect mixed boundary pixels. Manual verification is required.
+    </div>
+    {% endif %}
+    <div class="kpi-grid" style="margin-top:10px;">
+      <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('selected_date') or '-' }}</div><div class="lbl">Acquisition Date</div></div>
+      <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('selected_quality') or '-' }}</div><div class="lbl">SCL Pixel Quality</div></div>
+      <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ spatial_cov }}</div><div class="lbl">Spatial Coverage{% if px_cnt is not none %} ({{ px_cnt }} px){% endif %}</div></div>
+      <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('cloud_pct') if sat.get('cloud_pct') is not none else '-' }}%</div><div class="lbl">Scene Cloud Cover</div></div>
+      <div class="kpi"><div class="val" style="font-size:1.1rem;">{% if sat.get('selected_valid_pixel_pct') is not none %}{{ sat.get('selected_valid_pixel_pct') }}%{% if px_cnt is not none %} <span style="font-size:0.78rem;">({{ px_cnt }}/{{ sat.get('selected_total_pixel_count') }})</span>{% endif %}{% else %}-{% endif %}</div><div class="lbl">Cloud-Free Pixel Validity</div></div>
+      <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('mean_ndvi') if sat.get('mean_ndvi') is not none else '-' }}</div><div class="lbl">Mean NDVI</div></div>
+      <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('min_ndvi') if sat.get('min_ndvi') is not none else '-' }} / {{ sat.get('max_ndvi') if sat.get('max_ndvi') is not none else '-' }}</div><div class="lbl">Min / Max NDVI</div></div>
+    </div>
+
+    {% if sat.rgb_map_file or sat.ndvi_map_file %}
+    <div class="photo-pair" style="margin:12px 0;">
+      {% if sat.rgb_map_file %}
+      <div>
+        <img src="/static/uploads/{{ sat.rgb_map_file }}" alt="Sentinel-2 True Color RGB" style="max-width:280px; image-rendering:pixelated;">
+        <p class="muted">Sentinel-2 L2A True Color RGB ({{ sat.selected_date }}, 10 m native pixels)</p>
+      </div>
+      {% endif %}
+      {% if sat.ndvi_map_file %}
+      <div>
+        <img src="/static/uploads/{{ sat.ndvi_map_file }}" alt="Sentinel-2 NDVI Map" style="max-width:280px; image-rendering:pixelated;">
+        <p class="muted">NDVI Spatial Map (white outline = {% if c.field_polygon %}registered field polygon{% else %}30 m buffer{% endif %})</p>
+        <div style="display:flex; flex-wrap:wrap; gap:6px; font-size:0.78rem; margin-top:4px;">
+          <span class="badge" style="background:#991b1b;color:#fff;">&le;0.15 Bare/Water</span>
+          <span class="badge" style="background:#d97706;color:#fff;">0.15–0.35 Stressed</span>
+          <span class="badge" style="background:#eab308;color:#16241b;">0.35–0.55 Moderate</span>
+          <span class="badge" style="background:#15803d;color:#fff;">&ge;0.55 Healthy</span>
+          <span class="badge" style="background:#94a3b8;color:#fff;">Cloud/Shadow Masked</span>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <p class="muted">
+      Trend Status: <b>{{ sat.trend.status }}</b>
+      {% if sat.trend.classification %} ({{ sat.trend.classification }}){% endif %}
+      (Pre-claim: <b>{{ sat.trend.n_before }}</b>, Post-claim: <b>{{ sat.trend.n_after }}</b>) |
+      Baseline NDVI: <b>{{ sat.trend.baseline if sat.trend.baseline is not none else '-' }}</b> |
+      Significant Drop (&ge;20%): <b>{{ sat.trend.significant_drop }}</b> |
+      Persistent Drop (&ge;2 consecutive): <b>{{ sat.trend.persistent_drop }}</b>
+      {% if sat.trend.worst_drop_pct is not none %} | Worst Drop: <b>{{ sat.trend.worst_drop_pct }}%</b>{% endif %}
+      {% if sat.trend.reason %}<br>{{ sat.trend.reason }}{% endif %}
+      {% if sat.trend.seasonality_note %}<br>{{ sat.trend.seasonality_note }}{% endif %}
+    </p>
+
+    {% if valid_series|length >= 2 %}
+      <div style="max-height:260px; margin:12px 0;">
+        <canvas id="ndviChart"></canvas>
+      </div>
+    {% else %}
+      <p class="warn">Single valid observation or insufficient dates ({{ valid_series|length }} valid observation): temporal NDVI line graph is intentionally not generated.</p>
+    {% endif %}
+
+    {% if sat.series %}
+    <table>
+      <tr><th>Date</th><th>Mean NDVI</th><th>Min</th><th>Max</th><th>Cloud %</th><th>Clear Pixels (SCL 4,5,6)</th><th>Quality</th></tr>
+      {% for s in sat.series %}
+      <tr>
+        <td>{{ s.date }}</td>
+        <td><b>{{ s.ndvi }}</b></td>
+        <td>{{ s.get('min_ndvi') if s.get('min_ndvi') is not none else '-' }}</td>
+        <td>{{ s.get('max_ndvi') if s.get('max_ndvi') is not none else '-' }}</td>
+        <td>{{ s.get('cloud_pct') if s.get('cloud_pct') is not none else '-' }}%</td>
+        <td>{{ (s.clear_frac * 100)|round }}%</td>
+        <td><span class="badge">{{ s.get('status', '-') }}</span>{% if s.get('observation_flag') %} <span class="badge" style="background:#fff3bf;color:#7c5800;" title="{{ s.get('observation_note') or '' }}">SCL=5 Caution</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+  {% endif %}
+
+  {% for w in sat.warnings or [] %}
+    <p class="warn">{{ w }}</p>
+  {% endfor %}
+  {% for e in sat.errors or [] %}
+    <p class="muted">Retrieval note: {{ e }}</p>
+  {% endfor %}
+</div>
+
+{% set cnn = c.photo.get('cnn') %}
+{% set cnn_low_zero = (cnn and cnn.get('status') == 'OK' and (cnn.get('prediction') or '')|lower == 'manipulated' and (cnn.get('confidence_band') or '')|upper == 'LOW' and cnn.get('localization_available') and cnn.get('tampered_area_pct') == 0.0) %}
+<div class="card">
+  <h3>Photo Forensics &amp; 4&times;4 Regional ELA</h3>
+  {% if c.photo.verdict %}
+    <div class="{{ 'warn' if (c.photo.provenance_flags or c.photo.editing_software or c.photo.ela_flag or c.photo.exact_duplicate_of or c.photo.near_duplicate_of or c.photo.missing_metadata) else 'info' }}">
+      <b>Photo Origin Assessment:</b> {{ c.photo.verdict }}
+    </div>
+  {% endif %}
+  {% if cnn_low_zero %}
+    <div class="warn" style="margin-top:8px;">
+      <b>Low-confidence CNN screening flag:</b> The image-level classifier detected patterns associated with manipulated images, but the localization model did not identify any region above its detection threshold. No localized edited region was identified. This result is an experimental supporting signal, not proof of image manipulation or insurance fraud. Manual officer verification is required.
+    </div>
+  {% endif %}
+  <div class="photo-pair" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
+    <div>
+      <img src="/static/uploads/{{ c.id }}.jpg" alt="Claim Photo">
+      <p class="muted">Original Photo ({{ c.photo.format }} {{ c.photo.size[0] }}&times;{{ c.photo.size[1] }})</p>
+    </div>
+    <div>
+      <img src="/static/uploads/{{ c.id }}_ela.png" alt="Error Level Analysis">
+      <p class="muted">ELA Heatmap (Global score: <b>{{ c.photo.ela_score }}</b>, flagged: <b>{{ c.photo.ela_flag }}</b>)</p>
+    </div>
+    {% if reg_ela_exists %}
+    <div>
+      <img src="/static/uploads/{{ c.id }}_reg_ela.png" alt="4x4 Regional ELA">
+      <p class="muted">4&times;4 Regional ELA (Flagged: <b>{{ c.photo.regional_ela.flagged_regions|join(', ') if c.photo.regional_ela and c.photo.regional_ela.flagged_regions else 'none' }}</b>)</p>
+    </div>
+    {% endif %}
+    {% if tamper_loc_exists %}
+    <div>
+      <img src="/static/uploads/{{ c.id }}_tamper_loc.png" alt="CNN Pixel Localization Overlay">
+      <p class="muted">CNN Tamper Localization (Suspected area: <b>{{ c.photo.cnn.tampered_area_pct if c.photo.cnn and c.photo.cnn.tampered_area_pct is not none else '-' }}%</b>, peak prob: <b>{{ c.photo.cnn.mask_peak_prob if c.photo.cnn and c.photo.cnn.mask_peak_prob is not none else '-' }}</b>)</p>
+    </div>
+    {% endif %}
+  </div>
+
+  {% if c.photo.regional_ela and c.photo.regional_ela.cells %}
+  <details style="margin:10px 0;">
+    <summary style="cursor:pointer; font-weight:600;">View 4&times;4 (16-Region) ELA Inspection Matrix (Max Peak: {{ c.photo.regional_ela.max_region_score }})</summary>
+    <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:8px;">
+      {% for cell in c.photo.regional_ela.cells %}
+      <div style="padding:6px; border-radius:6px; font-size:0.8rem; border:1px solid {{ '#ef4444' if cell.flagged else '#cbd5e1' }}; background:{{ '#fee2e2' if cell.flagged else '#f8fafc' }};">
+        <b>{{ cell.region }}</b> {% if cell.flagged %}<span style="color:#b91c1c;">[INSPECT]</span>{% endif %}<br>
+        mean {{ cell.mean }} | peak {{ cell.peak }}
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+
+  <table>
+    <tr><th>Forensic Signal</th><th>Value</th></tr>
+    <tr><td>Camera EXIF</td><td>{{ c.photo.exif.make or '-' }} {{ c.photo.exif.model }} | Taken: {{ c.photo.exif.datetime or 'missing' }}</td></tr>
+    {% set dc = c.photo.get('capture_date_check') %}
+    {% if dc %}
+    <tr><td>EXIF Date vs Damage Date</td><td><span class="badge">{{ dc.get('status', '-') }}</span> — {{ dc.get('note') or '-' }}</td></tr>
+    {% endif %}
+    <tr><td>ELA Interpretation</td><td>{{ c.photo.get('ela_interpretation') or ('Elevated ELA' if c.photo.ela_flag else 'No strong ELA anomaly detected') }}</td></tr>
+    <tr><td>Editing Software Tag</td><td>{{ c.photo.exif.software or 'none' }} (flagged: <b>{{ c.photo.editing_software }}</b>)</td></tr>
+    <tr><td>AI / Stock / Format Hints</td><td>{{ c.photo.provenance_flags|join(', ') if c.photo.provenance_flags else 'none' }}</td></tr>
+    <tr><td>Duplicate Detection</td><td>Exact (SHA-256): <b>{{ c.photo.exact_duplicate_of or 'none' }}</b> | Near ({{ c.photo.near_duplicate_method or 'dHash/pHash' }}{% if c.photo.get('near_duplicate_confidence') %}, {{ c.photo.get('near_duplicate_confidence') }}{% endif %}): <b>{{ c.photo.near_duplicate_of or 'none' }}</b></td></tr>
+    {% set rev = c.photo.get('reverse_image_search') %}
+    <tr>
+      <td>Reverse-Image Search</td>
+      <td>
+        {% if rev %}
+          External: <span class="badge">{{ rev.get('external_status', 'PENDING_EXTERNAL_AUTH') }}</span> | Internal: {{ rev.get('internal_cross_claim_status') }}
+          <br><span class="muted">{{ rev.get('note') }}</span>
+        {% else %}
+          Internal: ACTIVE (SHA-256 + dHash + pHash) | External: <span class="badge">PENDING_EXTERNAL_AUTH</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% set cnn = c.photo.get('cnn') %}
+    <tr>
+      <td>CNN Manipulation Screen</td>
+      <td>
+        {% if cnn and cnn.get('status') == 'OK' %}
+          <b>{{ cnn.get('prediction')|upper }}</b>
+          (raw probability <code>{{ cnn.get('raw_score') }}</code>,
+          {% if cnn.get('is_calibrated') and cnn.get('calibrated_score') is not none %}
+            benchmark-calibrated probability <code>{{ cnn.get('calibrated_score') }}</code>,
+          {% endif %}
+          threshold <code>{{ cnn.get('decision_threshold') }}</code>, separation: <b>{{ cnn.get('confidence_band') }}</b>)
+          {% if cnn.get('localization_available') %}
+            <br>Pixel Localization: suspected area <b>{{ cnn.get('tampered_area_pct') }}%</b> (peak localization probability <code>{{ cnn.get('mask_peak_prob') }}</code>)
+          {% endif %}
+          {% if cnn_low_zero %}
+            <br><span style="color:#92400e;"><b>Note:</b> Low-confidence CNN screening flag: The image-level classifier detected patterns associated with manipulated images, but the localization model did not identify any region above its detection threshold. No localized edited region was identified. This result is an experimental supporting signal, not proof of image manipulation or insurance fraud. Manual officer verification is required.</span>
+          {% endif %}
+          <br><span class="muted">{{ cnn.get('disclaimer') }}</span>
+        {% elif cnn %}
+          <span class="badge">{{ cnn.get('status') }}</span> — {{ cnn.get('note') or 'CNN model unavailable' }}
+        {% else %}
+          <span class="badge">NOT RUN</span> (archived claim processed prior to CNN integration)
+        {% endif %}
+      </td>
+    </tr>
+    <tr><td>SHA-256 Hash</td><td class="mono">{{ c.photo.sha256 }}</td></tr>
+    <tr><td>Perceptual Hashes</td><td class="mono">pHash: {{ c.photo.phash_hex or '-' }} | dHash: {{ c.photo.dhash_hex or c.photo.dhash or '-' }}</td></tr>
+  </table>
+</div>
+
+<div class="card">
+  <h3>Insurance Claim Officer Decision (Manual Verification)</h3>
+  {% if decide_saved %}
+    <div class="info" style="margin-bottom:8px;">Officer decision saved and recorded in the audit trail.</div>
+  {% endif %}
+  {% if decide_error %}
+    <div class="warn" style="margin-bottom:8px;">{{ decide_error }}</div>
+  {% endif %}
+  {% set cur_status = workflow_status or 'Submitted' %}
+  <div class="{{ 'warn' if cur_status in ('Rejected', 'Additional Evidence Required') else 'info' }}">
+    Workflow Status: <b>{{ cur_status }}</b>
+    {% if c.decision %}
+      | Recorded Decision: <b>{{ c.decision }}</b>
+      {% if c.decided_by %} by <b>{{ c.decided_by }}</b>{% endif %}
+      {% if c.decided_at %} ({{ c.decided_at }}){% endif %}
+    {% else %}
+      | <b>Pending Manual Officer Verification</b>
+    {% endif %}
+    {% if c.officer_remarks %}<br>Remarks: {{ c.officer_remarks }}{% endif %}
+  </div>
+  {% if is_officer %}
+  <form method="post" action="/claim/{{ c.id }}/decide" style="margin-top:10px;" onsubmit="return confirmOfficerDecision(this);">
+    <label for="remarks">Officer Remarks (recommended when rejecting or requesting additional evidence)</label>
+    <input id="remarks" name="remarks" value="{{ c.officer_remarks or '' }}" placeholder="e.g. Verified NDVI drop, photo forensics, and field GPS; or specify required evidence">
+    <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:12px;">
+      <button name="d" value="Under Review" class="btn-secondary">Mark Under Review</button>
+      <button name="d" value="Additional Evidence Required" class="btn-amber">Request Additional Evidence</button>
+      <button name="d" value="Field visit" class="btn-amber">Send for Field Visit</button>
+      <button name="d" value="Approved" onclick="this.form._pendingDecision='Approved'">Approve Claim</button>
+      <button name="d" value="Rejected" class="btn-danger" onclick="this.form._pendingDecision='Rejected'">Reject Claim</button>
+    </div>
+  </form>
+  <script>
+  function confirmOfficerDecision(formEl) {
+    const d = formEl._pendingDecision || '';
+    formEl._pendingDecision = '';
+    if (d === 'Approved' || d === 'Rejected') {
+      return confirm('Confirm final officer decision "' + d + '" for claim {{ c.id }}? This action will be recorded in the permanent audit trail.');
+    }
+    return true;
+  }
+  </script>
+  {% endif %}
+
+  {% if c.decision_history %}
+  <div style="margin-top:14px;">
+    <h4 style="margin:0 0 6px; color:var(--primary-dark);">Officer Decision Audit Trail ({{ c.decision_history|length }})</h4>
+    <table>
+      <tr><th>Timestamp</th><th>Officer ID</th><th>Previous Status</th><th>New Status</th><th>Decision</th><th>Remarks</th></tr>
+      {% for h in c.decision_history|reverse %}
+      <tr>
+        <td class="mono">{{ h.timestamp }}</td>
+        <td><b>{{ h.officer_id }}</b></td>
+        <td>{{ h.previous_status }}</td>
+        <td><b>{{ h.new_status }}</b></td>
+        <td>{{ h.decision }}</td>
+        <td>{{ h.remarks or '-' }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% endif %}
+</div>
+
+<script>
+(function() {
+  if (typeof L === 'undefined') {
+    document.getElementById('cmap').innerHTML = '<div class="muted" style="padding:16px;">Interactive map unavailable offline. Use the OpenStreetMap link or coordinates table.</div>';
+  } else {
+    const field = {{ (c.get('field') or []) | tojson }};
+    const poly = {{ (c.get('field_polygon') or []) | tojson }};
+    const phone = {{ c.get('phone') | tojson }};
+    const exif = {{ c.get('photo', {}).get('exif', {}).get('gps') | tojson }};
+    const visBounds = {{ (c.satellite.get('vis_bounds') or none) | tojson }};
+    const rgbFile = {{ (c.satellite.get('rgb_map_file') or none) | tojson }};
+    const ndviFile = {{ (c.satellite.get('ndvi_map_file') or none) | tojson }};
+
+    const map = L.map('cmap').setView(field, 17);
+    const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    });
+    const satTiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxNativeZoom: 17,
+      maxZoom: 19,
+      attribution: 'Tiles &copy; Esri World Imagery'
+    });
+    satTiles.addTo(map);
+
+    const overlays = {};
+    let rgbLayer = null, ndviLayer = null;
+    if (visBounds && rgbFile) {
+      rgbLayer = L.imageOverlay('/static/uploads/' + rgbFile, visBounds, { opacity: 0.78 });
+      overlays['Sentinel-2 True Color ({{ c.satellite.selected_date or "Selected" }})'] = rgbLayer;
+    }
+    if (visBounds && ndviFile) {
+      ndviLayer = L.imageOverlay('/static/uploads/' + ndviFile, visBounds, { opacity: 0.75 });
+      overlays['Sentinel-2 NDVI Overlay'] = ndviLayer;
+    }
+
+    const buf30 = L.circle(field, {
+      radius: 30,
+      color: '#2563eb',
+      weight: 2,
+      dashArray: '6, 4',
+      fillColor: '#3b82f6',
+      fillOpacity: 0.14
+    }).bindPopup('Approximate 30 m GPS Buffer (not a verified farm boundary)').addTo(map);
+    overlays['Approx. 30 m GPS Buffer'] = buf30;
+
+    let pgLayer = null;
+    const hasPoly = {{ (c.field_polygon is not none and c.field_polygon|length >= 3)|tojson }};
+    L.marker(field).bindPopup((hasPoly ? 'Registered Field Center: ' : 'Submitted Field GPS: ') + field[0].toFixed(6) + ', ' + field[1].toFixed(6)).addTo(map);
+    if (poly && poly.length >= 3) {
+      pgLayer = L.polygon(poly, { color: '#16a34a', weight: 3, fillOpacity: 0.22 }).bindPopup('Registered Field Boundary Polygon').addTo(map);
+      overlays['Registered Field Polygon'] = pgLayer;
+      map.fitBounds(pgLayer.getBounds(), { padding: [45, 45], maxZoom: 18 });
+    }
+    if (phone) L.circleMarker(phone, { radius: 6, color: '#0284c7', fillColor: '#38bdf8', fillOpacity: 0.95 }).bindPopup('Submitted Phone GPS: ' + phone[0].toFixed(6) + ', ' + phone[1].toFixed(6)).addTo(map);
+    if (exif) L.circleMarker(exif, { radius: 7, color: '#d97706', fillColor: '#f59e0b', fillOpacity: 0.9 }).bindPopup('Photo EXIF GPS: ' + exif[0].toFixed(6) + ', ' + exif[1].toFixed(6)).addTo(map);
+
+    L.control.layers({ 'Satellite Basemap': satTiles, 'OpenStreetMap': osm }, overlays).addTo(map);
+
+    function syncBaseButtons(activeName) {
+      const bSat = document.getElementById('btnSatBase');
+      const bOsm = document.getElementById('btnOsmBase');
+      if (!bSat || !bOsm) return;
+      if (activeName === 'OpenStreetMap') {
+        bOsm.className = 'btn';
+        bSat.className = 'btn-secondary';
+      } else {
+        bSat.className = 'btn';
+        bOsm.className = 'btn-secondary';
+      }
+    }
+    function setBase(target) {
+      if (target === 'OpenStreetMap') {
+        if (map.hasLayer(satTiles)) map.removeLayer(satTiles);
+        if (!map.hasLayer(osm)) osm.addTo(map);
+      } else {
+        if (map.hasLayer(osm)) map.removeLayer(osm);
+        if (!map.hasLayer(satTiles)) satTiles.addTo(map);
+      }
+      if (pgLayer) pgLayer.bringToFront();
+      buf30.bringToFront();
+      map.invalidateSize();
+      syncBaseButtons(target);
+    }
+    const bSat = document.getElementById('btnSatBase');
+    const bOsm = document.getElementById('btnOsmBase');
+    if (bSat) bSat.addEventListener('click', () => setBase('Satellite Basemap'));
+    if (bOsm) bOsm.addEventListener('click', () => setBase('OpenStreetMap'));
+
+    const chkRgb = document.getElementById('chkS2Rgb');
+    if (chkRgb && rgbLayer) {
+      chkRgb.addEventListener('change', () => {
+        if (chkRgb.checked) rgbLayer.addTo(map); else map.removeLayer(rgbLayer);
+        if (pgLayer) pgLayer.bringToFront();
+        buf30.bringToFront();
+      });
+    }
+    const chkNdvi = document.getElementById('chkS2Ndvi');
+    if (chkNdvi && ndviLayer) {
+      chkNdvi.addEventListener('change', () => {
+        if (chkNdvi.checked) ndviLayer.addTo(map); else map.removeLayer(ndviLayer);
+        if (pgLayer) pgLayer.bringToFront();
+        buf30.bringToFront();
+      });
+    }
+    map.on('baselayerchange', (e) => {
+      syncBaseButtons(e.name);
+      if (pgLayer) pgLayer.bringToFront();
+      buf30.bringToFront();
+      map.invalidateSize();
+    });
+    map.on('overlayadd', (e) => {
+      if (e.layer === rgbLayer && chkRgb) chkRgb.checked = true;
+      if (e.layer === ndviLayer && chkNdvi) chkNdvi.checked = true;
+      if (pgLayer) pgLayer.bringToFront();
+      buf30.bringToFront();
+    });
+    map.on('overlayremove', (e) => {
+      if (e.layer === rgbLayer && chkRgb) chkRgb.checked = false;
+      if (e.layer === ndviLayer && chkNdvi) chkNdvi.checked = false;
+    });
+  }
+
+  {% if valid_series|length >= 2 %}
+  const validSeries = {{ valid_series | tojson }};
+  const baseline = {{ (c.satellite.trend.baseline if c.satellite.trend else none) | tojson }};
+  const damageDate = {{ c.damage_date | tojson }};
+  const canvas = document.getElementById('ndviChart');
+  if (canvas && typeof Chart !== 'undefined') {
+    const labels = validSeries.map(s => s.date);
+    const ndviVals = validSeries.map(s => s.ndvi);
+    const datasets = [{
+      label: 'Mean NDVI (SCL Clear)',
+      data: ndviVals,
+      borderColor: '#1b6b3f',
+      backgroundColor: 'rgba(27, 107, 63, 0.14)',
+      fill: true,
+      tension: 0.2,
+      pointRadius: 5,
+      pointBackgroundColor: validSeries.map(s => s.status === 'VALID' ? '#15803d' : '#d97706'),
+    }];
+    if (baseline !== null) {
+      datasets.push({
+        label: 'Pre-Claim Baseline (' + baseline + ')',
+        data: labels.map(() => baseline),
+        borderColor: '#2563eb',
+        borderDash: [6, 4],
+        pointRadius: 0,
+        fill: false,
+      });
+      datasets.push({
+        label: '-20% Drop Threshold',
+        data: labels.map(() => Number((baseline * 0.8).toFixed(3))),
+        borderColor: '#dc2626',
+        borderDash: [3, 3],
+        pointRadius: 0,
+        fill: false,
+      });
+    }
+    new Chart(canvas, {
+      type: 'line',
+      data: { labels, datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          title: { display: true, text: 'Sentinel-2 NDVI Time Series (Claim Date: ' + damageDate + ')' }
+        },
+        scales: { y: { min: -0.1, max: 1.0 } }
+      }
+    });
+  }
+  {% endif %}
+})();
+</script>
+{% endblock %}

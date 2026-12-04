@@ -1,0 +1,597 @@
+{% extends "base.html" %}
+{% block title %}Register Field (GPS) — CropVerify{% endblock %}
+{% block content %}
+
+<div class="card" style="border-left:4px solid var(--primary); padding:14px 18px;">
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;">
+    <div>
+      <h2 style="margin:0 0 4px;">Farm Location &amp; Field Boundary Registration</h2>
+      <p class="muted" style="margin:0;">Find your farm on the satellite map, mark <b>at least 3 boundary corners</b> around the actual crop plot, inspect the calculated area and center, and save it for satellite &amp; GPS verification.</p>
+    </div>
+    <span class="badge" id="modeBadge">{{ 'Inspecting / Editing Saved Field' if edit_field else 'New Field Registration' }}</span>
+  </div>
+</div>
+
+<div id="editNotice" class="info" style="{{ '' if edit_field else 'display:none;' }}">
+  <b>Editing Registered Field (<span id="editFieldNameLbl">{{ edit_field.name if edit_field else '' }}</span>):</b>
+  Drag any green corner marker on the map or add/remove points below, then click <b>Update Field Boundary</b>.
+  Updating a field applies to future claims only; previously submitted claims preserve their original boundary snapshot.
+  <button type="button" class="btn-secondary" style="padding:4px 10px; font-size:0.8rem; margin-left:8px;" onclick="cancelEdit()">Cancel Edit / Register New Field</button>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h3 id="formHeading">{{ 'Edit Registered Field Boundary' if edit_field else 'Step 1 & 2: Field Details & Boundary Corners' }}</h3>
+
+    <label for="fname">Field Name</label>
+    <input id="fname" value="{{ edit_field.name if edit_field else '' }}" placeholder="e.g. Plot A - Brahmavar Paddy" required>
+    <div class="row-inline">
+      <div>
+        <label for="farmer">Farmer Name</label>
+        <input id="farmer" value="{{ (edit_field.farmer if edit_field else '') or (farmer.name if farmer else '') }}" placeholder="e.g. Ramesh Shetty">
+      </div>
+      <div>
+        <label for="crop">Crop Type</label>
+        <input id="crop" value="{{ (edit_field.crop if edit_field else '') or (farmer.preferred_crop if farmer and farmer.preferred_crop else 'Paddy') }}">
+      </div>
+    </div>
+
+    <div style="margin-top:12px;">
+      <label style="margin-top:0;">Add / Adjust Boundary Points (3+ corners required for a verified polygon)</label>
+      <div style="display:flex; flex-wrap:wrap; gap:8px;">
+        <button type="button" onclick="addLiveCorner()">Add my GPS corner</button>
+        <button type="button" class="btn-secondary" onclick="undoCorner()">Undo last</button>
+        <button type="button" class="btn-secondary" onclick="clearCorners()">Clear all</button>
+      </div>
+    </div>
+
+    <div style="margin-top:10px; display:flex; justify-content:space-between; align-items:center;">
+      <span id="cornerCount" class="muted"><b>Corners recorded:</b> 0</span>
+      <span class="muted" style="font-size:0.8rem;">Tip: drag green markers on map to adjust</span>
+    </div>
+    <div id="cornerList" class="corner-list mono">
+      <span class="muted">No corners marked yet. Click on the satellite map, use GPS, or enter coordinates below.</span>
+    </div>
+
+    <details style="margin:8px 0;">
+      <summary class="muted" style="cursor:pointer;">Or enter a corner manually (Latitude, Longitude)</summary>
+      <div class="row-inline" style="margin-top:6px;">
+        <input id="mlat" placeholder="Latitude (e.g. 13.4139)">
+        <input id="mlon" placeholder="Longitude (e.g. 74.7281)">
+        <button type="button" class="btn-secondary" onclick="addManualCorner()">Add corner</button>
+      </div>
+    </details>
+
+    <div class="preview-box" id="previewBox">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <b>Step 3: Polygon Preview &amp; Verification Status</b>
+        <span id="boundaryPill" class="pill Medium">Incomplete (Need 3+ Corners)</span>
+      </div>
+      <div class="preview-stats">
+        <div class="preview-stat">
+          <div class="muted" style="font-size:0.75rem;">Estimated Area</div>
+          <div id="previewArea"><b>-</b></div>
+        </div>
+        <div class="preview-stat">
+          <div class="muted" style="font-size:0.75rem;">Calculated Farm Center</div>
+          <div id="previewCenter" class="mono">-</div>
+        </div>
+      </div>
+      <div id="previewStatusMsg" class="muted" style="margin-top:8px; font-size:0.83rem;">
+        Mark at least 3 corners around your field perimeter. City names or single points are never saved as verified farm polygons (claims without a saved polygon fall back to an approximate 30 m GPS buffer).
+      </div>
+    </div>
+
+    <button type="button" id="saveBtn" style="width:100%; margin-top:6px;" onclick="saveField()">
+      {{ 'Update Field Boundary' if edit_field else 'Save Verified Farm Boundary' }}
+    </button>
+    <p id="fmsg" class="warn" style="display:none;"></p>
+    <p id="fok" class="info" style="display:none;"></p>
+  </div>
+
+  <div class="card">
+    <h3>Locate Your Farm on Satellite Map</h3>
+    <label for="locQuery" style="margin-top:0;">Search village, town, address, or exact coordinates (<code>lat, lon</code>)</label>
+    <div style="display:flex; gap:8px; margin-bottom:6px;">
+      <input id="locQuery" placeholder="e.g. Brahmavar, Udupi OR 13.4135, 74.7285" onkeydown="if(event.key==='Enter'){event.preventDefault();searchLocation();}">
+      <button type="button" class="btn-secondary" onclick="searchLocation()" style="white-space:nowrap;">Search</button>
+    </div>
+    <div id="locResults" class="search-results" style="display:none;"></div>
+    <div id="searchStatus" class="muted" style="margin-bottom:8px; font-size:0.82rem;">
+      Search pans the map (blue reference pin) — it does <b>not</b> create a farm boundary. Rural farms without map names? Search your nearest village, then pan/zoom on Satellite view to your field.
+    </div>
+
+    <div class="map-toolbar">
+      <div style="display:flex; flex-wrap:wrap; gap:6px;">
+        <button type="button" class="btn-secondary btn-sm" onclick="centerOnMyGps()">Center on my GPS</button>
+        <button type="button" class="btn-secondary btn-sm" onclick="zoomToFarmLevel()">Zoom to Farm (z17)</button>
+        <button type="button" class="btn-secondary btn-sm" id="btnSatLayer" onclick="switchBaseLayer('sat')">Satellite</button>
+        <button type="button" class="btn-secondary btn-sm" id="btnOsmLayer" onclick="switchBaseLayer('osm')">Street Map</button>
+      </div>
+      <span class="badge" id="zoomReadout">Zoom: 14</span>
+    </div>
+
+    <div id="fmap" class="map-box" style="height:370px;"></div>
+    <p class="muted" style="margin-top:8px; font-size:0.82rem;">
+      <b>Map Guide:</b> Click anywhere on your field perimeter to add green corner markers (drag any corner to refine).
+      <b>Blue pin</b> = search/view reference only | <b>Green polygon</b> = farm boundary | <b>Orange circle</b> = calculated farm center.
+    </p>
+  </div>
+</div>
+
+<div class="card">
+  <h3>My Registered Fields ({{ fields|length }})</h3>
+  {% if fields %}
+  <table>
+    <tr><th>Field</th><th>Crop</th><th>Center (Lat, Lon)</th><th>Boundary Status &amp; Corners</th><th>Area</th><th>Actions</th></tr>
+    {% for f in fields %}
+    <tr>
+      <td><b>{{ f.name }}</b></td>
+      <td>{{ f.crop or 'Paddy' }}</td>
+      <td class="mono">{{ "%.5f"|format(f.center[0]) }}, {{ "%.5f"|format(f.center[1]) }}</td>
+      <td>
+        {% if f.polygon and f.polygon|length >= 3 %}
+          <span class="pill Low">Verified Polygon ({{ f.polygon|length }} pts)</span>
+        {% else %}
+          <span class="pill Medium">Approximate Point ({{ f.polygon|length if f.polygon else 0 }} pts)</span>
+        {% endif %}
+      </td>
+      <td>{{ f.area_ha if f.area_ha is not none else '-' }} ha</td>
+      <td style="display:flex; flex-wrap:wrap; gap:6px;">
+        <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:0.8rem;" onclick="loadFieldForEdit('{{ f.id }}')">Inspect / Edit</button>
+        <a href="/claim/new?field_id={{ f.id }}" class="btn" style="padding:5px 10px; font-size:0.8rem;">Submit Claim</a>
+        <form method="post" action="/fields/{{ f.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete field {{ f.name }}? Existing claims keep their saved boundary snapshot.');">
+          <button type="submit" class="btn-secondary" style="padding:5px 10px; font-size:0.8rem;">Delete</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">No fields registered yet. Search your nearest village or enter coordinates above, zoom into your agricultural plot, mark 3+ corners, and save your field boundary.</p>
+  {% endif %}
+</div>
+
+<script>
+const REGISTERED_FIELDS = {{ fields | tojson }};
+const INITIAL_EDIT_ID = {{ (edit_field.id if edit_field else none) | tojson }};
+
+let editingFieldId = null;
+let corners = [];
+let map = null, polyLayer = null, centerPin = null, markers = [], searchPin = null;
+let satLayer = null, osmLayer = null, activeBase = 'sat';
+let serverValidateTimer = null;
+
+function initMap() {
+  if (typeof L === 'undefined') {
+    document.getElementById('fmap').innerHTML = '<div class="muted" style="padding:16px;">Interactive map unavailable offline. Exact coordinates, GPS corner capture, and manual entry still work normally.</div>';
+    return;
+  }
+  map = L.map('fmap').setView([13.3409, 74.7421], 14);
+  osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' });
+  satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 17, maxZoom: 19, attribution: 'Esri Satellite' });
+  satLayer.addTo(map);
+  L.control.scale({ metric: true, imperial: false }).addTo(map);
+  L.control.layers({ 'Satellite': satLayer, 'OpenStreetMap': osmLayer }).addTo(map);
+  map.on('zoomend', updateZoomReadout);
+  map.on('baselayerchange', (e) => {
+    activeBase = (e.name === 'OpenStreetMap') ? 'osm' : 'sat';
+    syncBaseButtons();
+  });
+  map.on('click', (e) => {
+    corners.push([Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6))]);
+    renderCorners(false);
+  });
+  updateZoomReadout();
+  syncBaseButtons();
+}
+
+function updateZoomReadout() {
+  if (!map) return;
+  document.getElementById('zoomReadout').textContent = 'Zoom: ' + map.getZoom();
+}
+
+function syncBaseButtons() {
+  const bSat = document.getElementById('btnSatLayer');
+  const bOsm = document.getElementById('btnOsmLayer');
+  if (!bSat || !bOsm) return;
+  bSat.className = (activeBase === 'sat' ? 'btn btn-sm' : 'btn-secondary btn-sm');
+  bOsm.className = (activeBase === 'osm' ? 'btn btn-sm' : 'btn-secondary btn-sm');
+}
+
+function switchBaseLayer(mode) {
+  if (!map || !satLayer || !osmLayer) return;
+  if (mode === 'osm') {
+    if (map.hasLayer(satLayer)) map.removeLayer(satLayer);
+    if (!map.hasLayer(osmLayer)) osmLayer.addTo(map);
+    activeBase = 'osm';
+  } else {
+    if (map.hasLayer(osmLayer)) map.removeLayer(osmLayer);
+    if (!map.hasLayer(satLayer)) satLayer.addTo(map);
+    activeBase = 'sat';
+  }
+  syncBaseButtons();
+}
+
+function zoomToFarmLevel() {
+  if (!map) return;
+  if (polyLayer) {
+    map.fitBounds(polyLayer.getBounds(), { padding: [30, 30], maxZoom: 18 });
+  } else if (corners.length >= 1) {
+    map.setView(corners[corners.length - 1], 17);
+  } else if (searchPin) {
+    map.setView(searchPin.getLatLng(), 17);
+  } else {
+    map.setZoom(Math.max(map.getZoom(), 17));
+  }
+}
+
+function centerOnMyGps() {
+  hideMsgs();
+  if (!navigator.geolocation) return showMsg('Geolocation is not supported in this browser.');
+  navigator.geolocation.getCurrentPosition(
+    p => {
+      const lat = Number(p.coords.latitude.toFixed(6));
+      const lon = Number(p.coords.longitude.toFixed(6));
+      setSearchPin(lat, lon, 'Current device GPS view (' + lat + ', ' + lon + ') — click field corners to trace boundary', 17, false);
+      document.getElementById('searchStatus').innerHTML =
+        '<b>Map centered at current GPS (' + lat + ', ' + lon + ').</b> Zoom in and click your actual field perimeter to mark corners.';
+    },
+    () => showMsg('GPS location blocked. Use "python app.py --https" on a phone, or search / enter coordinates manually.'),
+    { enableHighAccuracy: true, timeout: 12000 }
+  );
+}
+
+function parseCoordInput(q) {
+  const m = /^\s*([+-]?\d+(?:\.\d+)?)\s*[,;\s]+\s*([+-]?\d+(?:\.\d+)?)\s*$/.exec(q);
+  if (!m) return null;
+  const lat = Number(m[1]), lon = Number(m[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return [Number(lat.toFixed(6)), Number(lon.toFixed(6))];
+}
+
+function setSearchPin(lat, lon, label, zoomLvl, isCityLevel) {
+  if (!map) return;
+  map.setView([lat, lon], zoomLvl);
+  if (searchPin) map.removeLayer(searchPin);
+  searchPin = L.circleMarker([lat, lon], {
+    radius: 8,
+    color: '#1d4ed8',
+    weight: 2,
+    dashArray: '4,3',
+    fillColor: '#60a5fa',
+    fillOpacity: 0.75
+  }).bindPopup('<b>Map Search Reference (Not a boundary corner)</b><br>' + label).addTo(map).openPopup();
+  if (isCityLevel) {
+    document.getElementById('searchStatus').innerHTML =
+      '<span style="color:#7c5800;"><b>City/Region Result Selected:</b> Map centered on area overview (zoom ' + zoomLvl + '). Pan and zoom to your exact agricultural field before marking corners — city location is not saved as a farm boundary.</span>';
+  }
+}
+
+async function searchLocation() {
+  hideMsgs();
+  const q = document.getElementById('locQuery').value.trim();
+  const box = document.getElementById('locResults');
+  if (q.length < 2) return showMsg('Enter at least 2 characters or "lat, lon" coordinates to search.');
+
+  const directCoord = parseCoordInput(q);
+  if (directCoord) {
+    box.style.display = 'none';
+    setSearchPin(directCoord[0], directCoord[1], 'Exact coordinates: ' + directCoord[0] + ', ' + directCoord[1], 17, false);
+    document.getElementById('searchStatus').innerHTML =
+      '<b>Jumped to exact coordinates (' + directCoord[0] + ', ' + directCoord[1] + ').</b> Click your field corners on the satellite image (or expand manual entry below to use exact corner coordinates).';
+    return;
+  }
+
+  box.style.display = 'block';
+  box.innerHTML = '<div class="muted" style="padding:8px;">Searching OpenStreetMap Nominatim...</div>';
+  try {
+    const r = await fetch('/api/geocode?q=' + encodeURIComponent(q));
+    const j = await r.json();
+    if (!r.ok) {
+      box.innerHTML = '<div class="warn" style="margin:0;">' + (j.error || 'Search failed.') + '</div>';
+      return;
+    }
+    if (!j.results || !j.results.length) {
+      box.innerHTML = '<div class="muted" style="padding:8px;">No matching location found in OpenStreetMap. Rural farm names are often unlisted — try searching the nearest village/taluk, entering <code>lat, lon</code> coordinates, tapping <b>Center on my GPS</b>, or navigating manually on Satellite view.</div>';
+      return;
+    }
+    box.innerHTML = '';
+    j.results.forEach(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'search-item';
+      const tag = item.granularity === 'city_or_region'
+        ? '[Area/Town — pan to farm] '
+        : (item.granularity === 'exact_coordinates' ? '[Exact Coordinates] ' : '[Village/Locality] ');
+      btn.textContent = tag + item.display_name;
+      btn.onclick = () => selectLocation(item);
+      box.appendChild(btn);
+    });
+  } catch (e) {
+    box.innerHTML = '<div class="warn" style="margin:0;">Location search unavailable offline. Enter <code>lat, lon</code> directly (e.g. 13.4135, 74.7285) or pan the map manually.</div>';
+  }
+}
+
+function selectLocation(item) {
+  document.getElementById('locResults').style.display = 'none';
+  const isCity = item.granularity === 'city_or_region';
+  const zoomLvl = item.is_exact_coordinate ? 17 : (isCity ? 13 : 16);
+  setSearchPin(item.lat, item.lon, item.display_name, zoomLvl, isCity);
+  if (!isCity) {
+    document.getElementById('searchStatus').innerHTML =
+      '<b>Map centered near:</b> ' + item.display_name + '. Zoom in on your plot and click corners to draw the farm boundary.';
+  }
+}
+
+function localStats(pts) {
+  if (!pts.length) return { areaHa: null, center: null, crossed: false };
+  const lat0 = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const lon0 = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  const center = [Number(lat0.toFixed(6)), Number(lon0.toFixed(6))];
+  if (pts.length < 3) return { areaHa: null, center, crossed: false };
+  const cosLat = Math.max(1e-6, Math.cos(lat0 * Math.PI / 180));
+  const xy = pts.map(p => [(p[1] - lon0) * 111320 * cosLat, (p[0] - lat0) * 111320]);
+  let area2 = 0;
+  for (let i = 0; i < xy.length; i++) {
+    const j = (i + 1) % xy.length;
+    area2 += xy[i][0] * xy[j][1] - xy[j][0] * xy[i][1];
+  }
+  const areaHa = Number((Math.abs(area2) / 2 / 10000).toFixed(3));
+  const orient = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  let crossed = false;
+  if (xy.length >= 4) {
+    for (let i = 0; i < xy.length && !crossed; i++) {
+      const a1 = xy[i], a2 = xy[(i + 1) % xy.length];
+      for (let j = i + 2; j < xy.length; j++) {
+        if (i === 0 && j === xy.length - 1) continue;
+        const b1 = xy[j], b2 = xy[(j + 1) % xy.length];
+        const o1 = orient(a1, a2, b1), o2 = orient(a1, a2, b2);
+        const o3 = orient(b1, b2, a1), o4 = orient(b1, b2, a2);
+        if (((o1 > 1e-6 && o2 < -1e-6) || (o1 < -1e-6 && o2 > 1e-6)) && ((o3 > 1e-6 && o4 < -1e-6) || (o3 < -1e-6 && o4 > 1e-6))) {
+          crossed = true;
+          break;
+        }
+      }
+    }
+  }
+  return { areaHa, center, crossed };
+}
+
+function updatePreviewUI(serverResp) {
+  const pill = document.getElementById('boundaryPill');
+  const areaEl = document.getElementById('previewArea');
+  const ctrEl = document.getElementById('previewCenter');
+  const msgEl = document.getElementById('previewStatusMsg');
+
+  const st = localStats(corners);
+  if (corners.length === 0) {
+    pill.className = 'pill Medium';
+    pill.textContent = 'No Boundary Corners';
+    areaEl.innerHTML = '<b>-</b>';
+    ctrEl.textContent = '-';
+    msgEl.textContent = 'Mark at least 3 corners around your field perimeter. Single city points cannot be saved as a verified polygon.';
+    return;
+  }
+
+  const cLat = (serverResp && serverResp.center) ? serverResp.center[0] : st.center[0];
+  const cLon = (serverResp && serverResp.center) ? serverResp.center[1] : st.center[1];
+  ctrEl.textContent = cLat.toFixed(6) + ', ' + cLon.toFixed(6);
+
+  if (corners.length < 3) {
+    pill.className = 'pill Medium';
+    pill.textContent = 'Incomplete (' + corners.length + '/3 corners)';
+    areaEl.innerHTML = '<b>-</b>';
+    msgEl.textContent = 'Add ' + (3 - corners.length) + ' more corner(s) to close a valid farm boundary polygon. Without a 3+ corner polygon, claim verification falls back to an approximate 30 m GPS buffer.';
+    return;
+  }
+
+  const ok = serverResp ? serverResp.ok : (!st.crossed && st.areaHa >= 0.0005 && st.areaHa <= 5000);
+  const areaHa = (serverResp && serverResp.area_ha !== null && serverResp.area_ha !== undefined) ? serverResp.area_ha : st.areaHa;
+  const acres = (areaHa * 2.47105).toFixed(2);
+  areaEl.innerHTML = '<b>' + areaHa + ' ha</b> <span class="muted">(' + acres + ' ac)</span>';
+
+  if (!ok) {
+    pill.className = 'pill High';
+    pill.textContent = 'Invalid Boundary';
+    const errs = (serverResp && serverResp.errors && serverResp.errors.length)
+      ? serverResp.errors.join(' ')
+      : (st.crossed ? 'Polygon edges cross each other (self-intersecting); reorder or drag corners.' : 'Polygon area invalid or too small/large.');
+    msgEl.innerHTML = '<span style="color:#8c1d1d;"><b>Cannot save:</b> ' + errs + '</span>';
+    return;
+  }
+
+  const warns = (serverResp && serverResp.warnings) ? serverResp.warnings : (areaHa < 0.09 ? ['Small field (<0.09 ha): fewer than 9 Sentinel-2 10 m pixels may fit inside.'] : []);
+  if (warns.length) {
+    pill.className = 'pill Low';
+    pill.textContent = 'Verified Polygon (With Notice)';
+    msgEl.innerHTML = '<span style="color:#7c5800;">' + warns.join(' ') + '</span>';
+  } else {
+    pill.className = 'pill Low';
+    pill.textContent = 'Verified Farm Polygon Ready';
+    msgEl.textContent = 'Valid ' + corners.length + '-corner farm polygon ready to save (' + areaHa + ' ha). Satellite checks will mask pixels to this exact boundary.';
+  }
+}
+
+function scheduleServerValidation() {
+  if (serverValidateTimer) clearTimeout(serverValidateTimer);
+  if (corners.length < 3) return;
+  serverValidateTimer = setTimeout(async () => {
+    try {
+      const r = await fetch('/api/fields/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ polygon: corners })
+      });
+      if (r.ok) updatePreviewUI(await r.json());
+    } catch (_) {}
+  }, 150);
+}
+
+function renderCorners(fitView = true) {
+  document.getElementById('cornerCount').innerHTML = '<b>Corners recorded:</b> ' + corners.length;
+  const listEl = document.getElementById('cornerList');
+  if (!corners.length) {
+    listEl.innerHTML = '<span class="muted">No corners marked yet. Click on the satellite map, use GPS, or enter coordinates below.</span>';
+  } else {
+    listEl.innerHTML = corners.map((c, i) =>
+      `<div class="corner-row"><span><b>C${i + 1}</b>: ${c[0].toFixed(6)}, ${c[1].toFixed(6)}</span><button type="button" class="corner-del" onclick="removeCorner(${i})" title="Remove corner C${i + 1}">Remove</button></div>`
+    ).join('');
+  }
+
+  updatePreviewUI(null);
+  scheduleServerValidation();
+
+  if (!map) return;
+  markers.forEach(m => map.removeLayer(m));
+  markers = corners.map((c, i) => {
+    const icon = L.divIcon({
+      className: 'corner-pin-wrap',
+      html: `<div class="corner-pin">C${i + 1}</div>`,
+      iconSize: [24, 24],
+      iconAnchor: [12, 12],
+    });
+    const mk = L.marker(c, { draggable: true, icon }).bindTooltip('C' + (i + 1) + ' (drag to adjust)').addTo(map);
+    mk.on('dragend', (ev) => {
+      const ll = ev.target.getLatLng();
+      corners[i] = [Number(ll.lat.toFixed(6)), Number(ll.lng.toFixed(6))];
+      renderCorners(false);
+    });
+    return mk;
+  });
+  if (polyLayer) { map.removeLayer(polyLayer); polyLayer = null; }
+  if (centerPin) { map.removeLayer(centerPin); centerPin = null; }
+
+  const st = localStats(corners);
+  if (corners.length >= 3) {
+    const col = st.crossed ? '#dc2626' : '#1b6b3f';
+    polyLayer = L.polygon(corners, { color: col, weight: 3, fillOpacity: 0.25 }).addTo(map);
+    centerPin = L.circleMarker(st.center, { radius: 5, color: '#ea580c', fillColor: '#fb923c', fillOpacity: 0.95 })
+      .bindTooltip('Calculated Center: ' + st.center[0] + ', ' + st.center[1])
+      .addTo(map);
+    if (fitView) map.fitBounds(polyLayer.getBounds(), { padding: [30, 30], maxZoom: 18 });
+  } else if (corners.length === 2) {
+    polyLayer = L.polyline(corners, { color: '#1b6b3f', weight: 2, dashArray: '5,4' }).addTo(map);
+  } else if (corners.length === 1 && fitView) {
+    map.setView(corners[0], Math.max(map.getZoom(), 17));
+  }
+}
+
+function hideMsgs() {
+  document.getElementById('fmsg').style.display = 'none';
+  document.getElementById('fok').style.display = 'none';
+}
+
+function showMsg(t) {
+  document.getElementById('fok').style.display = 'none';
+  const m = document.getElementById('fmsg');
+  m.style.display = 'block';
+  m.textContent = t;
+}
+
+function showOk(t) {
+  document.getElementById('fmsg').style.display = 'none';
+  const m = document.getElementById('fok');
+  m.style.display = 'block';
+  m.textContent = t;
+}
+
+function addLiveCorner() {
+  hideMsgs();
+  if (!navigator.geolocation) return showMsg('Geolocation not supported in this browser.');
+  navigator.geolocation.getCurrentPosition(
+    p => {
+      corners.push([Number(p.coords.latitude.toFixed(6)), Number(p.coords.longitude.toFixed(6))]);
+      renderCorners(true);
+    },
+    () => showMsg('GPS blocked. Use python app.py --https on a phone, or enter corners manually.'),
+    { enableHighAccuracy: true, timeout: 15000 }
+  );
+}
+
+function addManualCorner() {
+  hideMsgs();
+  const a = parseFloat(document.getElementById('mlat').value);
+  const b = parseFloat(document.getElementById('mlon').value);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a) > 90 || Math.abs(b) > 180) {
+    return showMsg('Enter valid WGS84 latitude (-90..90) and longitude (-180..180).');
+  }
+  corners.push([Number(a.toFixed(6)), Number(b.toFixed(6))]);
+  document.getElementById('mlat').value = '';
+  document.getElementById('mlon').value = '';
+  renderCorners(true);
+}
+
+function removeCorner(idx) {
+  hideMsgs();
+  corners.splice(idx, 1);
+  renderCorners(false);
+}
+
+function undoCorner() { hideMsgs(); corners.pop(); renderCorners(false); }
+function clearCorners() { hideMsgs(); corners = []; renderCorners(false); }
+
+function loadFieldForEdit(fid) {
+  hideMsgs();
+  const f = REGISTERED_FIELDS.find(x => x.id === fid);
+  if (!f) return;
+  editingFieldId = f.id;
+  document.getElementById('fname').value = f.name || '';
+  document.getElementById('farmer').value = f.farmer || '';
+  document.getElementById('crop').value = f.crop || 'Paddy';
+  document.getElementById('editFieldNameLbl').textContent = f.name || f.id;
+  document.getElementById('editNotice').style.display = 'block';
+  document.getElementById('modeBadge').textContent = 'Inspecting / Editing Saved Field';
+  document.getElementById('formHeading').textContent = 'Edit Registered Field Boundary';
+  document.getElementById('saveBtn').textContent = 'Update Field Boundary';
+  corners = (f.polygon || []).map(p => [Number(p[0]), Number(p[1])]);
+  renderCorners(true);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function cancelEdit() {
+  hideMsgs();
+  editingFieldId = null;
+  document.getElementById('editNotice').style.display = 'none';
+  document.getElementById('modeBadge').textContent = 'New Field Registration';
+  document.getElementById('formHeading').textContent = 'Step 1 & 2: Field Details & Boundary Corners';
+  document.getElementById('saveBtn').textContent = 'Save Verified Farm Boundary';
+  document.getElementById('fname').value = '';
+  corners = [];
+  renderCorners(false);
+}
+
+async function saveField() {
+  hideMsgs();
+  const name = document.getElementById('fname').value.trim();
+  if (!name) return showMsg('Enter a field name.');
+  if (corners.length < 3) {
+    return showMsg('At least 3 boundary corners are required to register a verified farm polygon. Search only centers the map.');
+  }
+  const url = editingFieldId ? ('/fields/' + encodeURIComponent(editingFieldId) + '/update') : '/fields';
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      farmer: document.getElementById('farmer').value.trim(),
+      crop: document.getElementById('crop').value.trim() || 'Paddy',
+      polygon: corners
+    })
+  });
+  const j = await r.json();
+  if (j.ok) {
+    location.href = '/fields?edit=' + encodeURIComponent(j.id);
+  } else {
+    showMsg(j.error || 'Could not save field boundary.');
+  }
+}
+
+initMap();
+if (INITIAL_EDIT_ID) {
+  loadFieldForEdit(INITIAL_EDIT_ID);
+} else {
+  renderCorners(false);
+}
+</script>
+{% endblock %}

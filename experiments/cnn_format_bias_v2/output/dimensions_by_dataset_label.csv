@@ -1,0 +1,11 @@
+dataset,label,format,count,min_wh,median_wh,max_wh,median_png_bpp
+CASIA2.0,authentic,.bmp,43,561x390,640x480,768x600,11.041
+CASIA2.0,authentic,.jpg,3029,160x160,384x256,900x901,13.734
+CASIA2.0,manipulated,.jpg,1295,240x160,384x256,800x901,13.294
+CASIA2.0,manipulated,.tif,1777,160x160,384x256,870x901,13.098
+CocoGlide,authentic,.png,512,256x256,256x256,256x256,14.925
+CocoGlide,manipulated,.png,512,256x256,256x256,256x256,14.232
+Columbia,authentic,.tif,183,747x568,1002x768,1152x1152,8.506
+Columbia,manipulated,.tif,180,757x568,768x666,1152x1152,9.685
+Coverage,authentic,.tif,100,235x158,472x388,752x563,12.213
+Coverage,manipulated,.tif,100,235x158,472x388,752x563,11.988

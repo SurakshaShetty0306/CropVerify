@@ -1,0 +1,1065 @@
+{
+  "available": true,
+  "source": "Cached memmaps (read-only; original Downloads/IMD2020.zip sits outside workspace sandbox)",
+  "existing_cached_splits_audit": {
+    "thresholds": {
+      "strict_dhash_max": 4,
+      "strict_phash_max": 6,
+      "moderate_dhash_max": 6,
+      "moderate_phash_max": 8
+    },
+    "within_split": {
+      "train": {
+        "n": 1714,
+        "authentic_n": 290,
+        "manipulated_n": 1424,
+        "source_groups_n": 1714,
+        "within_raw_sha256_dups": 0,
+        "within_rgb224_sha256_dups": 0,
+        "within_perceptual": {
+          "confirmed_conj_pairs": 916,
+          "confirmed_conj_queries": 556,
+          "strict_either_pairs": 1576,
+          "strict_either_queries": 756,
+          "moderate_either_pairs": 2004,
+          "moderate_either_queries": 854,
+          "sample_pairs": [
+            [
+              3,
+              5,
+              3,
+              4
+            ],
+            [
+              3,
+              9,
+              4,
+              6
+            ],
+            [
+              4,
+              8,
+              4,
+              6
+            ],
+            [
+              5,
+              9,
+              3,
+              4
+            ],
+            [
+              6,
+              7,
+              3,
+              2
+            ],
+            [
+              23,
+              27,
+              2,
+              2
+            ],
+            [
+              23,
+              28,
+              3,
+              2
+            ],
+            [
+              26,
+              27,
+              3,
+              6
+            ],
+            [
+              26,
+              28,
+              2,
+              2
+            ]
+          ]
+        },
+        "ext_by_label": {
+          "0:.jpg": 290,
+          "1:.jpg": 1293,
+          "1:.png": 131
+        }
+      },
+      "val": {
+        "n": 359,
+        "authentic_n": 62,
+        "manipulated_n": 297,
+        "source_groups_n": 359,
+        "within_raw_sha256_dups": 0,
+        "within_rgb224_sha256_dups": 0,
+        "within_perceptual": {
+          "confirmed_conj_pairs": 206,
+          "confirmed_conj_queries": 132,
+          "strict_either_pairs": 341,
+          "strict_either_queries": 169,
+          "moderate_either_pairs": 399,
+          "moderate_either_queries": 176,
+          "sample_pairs": [
+            [
+              0,
+              2,
+              2,
+              2
+            ],
+            [
+              4,
+              6,
+              0,
+              0
+            ],
+            [
+              4,
+              7,
+              0,
+              4
+            ],
+            [
+              4,
+              8,
+              2,
+              2
+            ],
+            [
+              4,
+              9,
+              3,
+              2
+            ],
+            [
+              6,
+              7,
+              0,
+              4
+            ],
+            [
+              6,
+              8,
+              2,
+              2
+            ],
+            [
+              6,
+              9,
+              3,
+              2
+            ],
+            [
+              7,
+              8,
+              2,
+              2
+            ],
+            [
+              7,
+              9,
+              3,
+              6
+            ]
+          ]
+        },
+        "ext_by_label": {
+          "0:.jpg": 62,
+          "1:.jpg": 267,
+          "1:.png": 30
+        }
+      },
+      "test": {
+        "n": 351,
+        "authentic_n": 62,
+        "manipulated_n": 289,
+        "source_groups_n": 351,
+        "within_raw_sha256_dups": 0,
+        "within_rgb224_sha256_dups": 0,
+        "within_perceptual": {
+          "confirmed_conj_pairs": 154,
+          "confirmed_conj_queries": 98,
+          "strict_either_pairs": 242,
+          "strict_either_queries": 133,
+          "moderate_either_pairs": 336,
+          "moderate_either_queries": 156,
+          "sample_pairs": [
+            [
+              24,
+              30,
+              2,
+              4
+            ],
+            [
+              24,
+              31,
+              1,
+              2
+            ],
+            [
+              24,
+              33,
+              2,
+              2
+            ],
+            [
+              30,
+              31,
+              1,
+              4
+            ],
+            [
+              30,
+              33,
+              2,
+              6
+            ],
+            [
+              31,
+              33,
+              1,
+              2
+            ],
+            [
+              40,
+              41,
+              0,
+              2
+            ],
+            [
+              51,
+              53,
+              1,
+              0
+            ]
+          ]
+        },
+        "ext_by_label": {
+          "0:.jpg": 62,
+          "1:.jpg": 253,
+          "1:.png": 36
+        }
+      }
+    },
+    "cross_split": {
+      "train_vs_val": {
+        "source_group_overlap_count": 0,
+        "source_token_overlap_count": 0,
+        "raw_sha256_overlap_count": 0,
+        "rgb224_sha256_overlap_count": 0,
+        "perceptual_overlap_b_in_a": {
+          "confirmed_conj_pairs": 11,
+          "confirmed_conj_queries": 7,
+          "strict_either_pairs": 16,
+          "strict_either_queries": 10,
+          "moderate_either_pairs": 20,
+          "moderate_either_queries": 13
+        },
+        "perceptual_sample_pairs": [
+          {
+            "b_stem": "cached_val_4",
+            "a_stem": "cached_train_25",
+            "dhash_dist": 0,
+            "phash_dist": 2
+          },
+          {
+            "b_stem": "cached_val_6",
+            "a_stem": "cached_train_25",
+            "dhash_dist": 0,
+            "phash_dist": 2
+          },
+          {
+            "b_stem": "cached_val_7",
+            "a_stem": "cached_train_25",
+            "dhash_dist": 0,
+            "phash_dist": 4
+          },
+          {
+            "b_stem": "cached_val_8",
+            "a_stem": "cached_train_25",
+            "dhash_dist": 2,
+            "phash_dist": 2
+          },
+          {
+            "b_stem": "cached_val_9",
+            "a_stem": "cached_train_25",
+            "dhash_dist": 3,
+            "phash_dist": 4
+          },
+          {
+            "b_stem": "cached_val_226",
+            "a_stem": "cached_train_1130",
+            "dhash_dist": 0,
+            "phash_dist": 0
+          },
+          {
+            "b_stem": "cached_val_226",
+            "a_stem": "cached_train_1133",
+            "dhash_dist": 0,
+            "phash_dist": 2
+          },
+          {
+            "b_stem": "cached_val_226",
+            "a_stem": "cached_train_1138",
+            "dhash_dist": 2,
+            "phash_dist": 2
+          },
+          {
+            "b_stem": "cached_val_226",
+            "a_stem": "cached_train_1144",
+            "dhash_dist": 0,
+            "phash_dist": 6
+          },
+          {
+            "b_stem": "cached_val_226",
+            "a_stem": "cached_train_1147",
+            "dhash_dist": 1,
+            "phash_dist": 2
+          },
+          {
+            "b_stem": "cached_val_321",
+            "a_stem": "cached_train_359",
+            "dhash_dist": 1,
+            "phash_dist": 2
+          }
+        ]
+      },
+      "train_vs_test": {
+        "source_group_overlap_count": 0,
+        "source_token_overlap_count": 0,
+        "raw_sha256_overlap_count": 0,
+        "rgb224_sha256_overlap_count": 2,
+        "perceptual_overlap_b_in_a": {
+          "confirmed_conj_pairs": 20,
+          "confirmed_conj_queries": 5,
+          "strict_either_pairs": 34,
+          "strict_either_queries": 15,
+          "moderate_either_pairs": 50,
+          "moderate_either_queries": 18
+        },
+        "perceptual_sample_pairs": [
+          {
+            "b_stem": "cached_test_109",
+            "a_stem": "cached_train_655",
+            "dhash_dist": 0,
+            "phash_dist": 0
+          },
+          {
+            "b_stem": "cached_test_109",
+            "a_stem": "cached_train_656",
+            "dhash_dist": 2,
+            "phash_dist": 4
+          },
+          {
+            "b_stem": "cached_test_109",
+            "a_stem": "cached_train_659",
+            "dhash_dist": 4,
+            "phash_dist": 4
+          },
+          {
+            "b_stem": "cached_test_109",
+            "a_stem": "cached_train_660",
+            "dhash_dist": 2,
+            "phash_dist": 4
+          },
+          {
+            "b_stem": "cached_test_110",
+            "a_stem": "cached_train_655",
+            "dhash_dist": 4,
+            "phash_dist": 4
+          },
+          {
+            "b_stem": "cached_test_110",
+            "a_stem": "cached_train_656",
+            "dhash_dist": 2,
+            "phash_dist": 0
+          },
+          {
+            "b_stem": "cached_test_110",
+            "a_stem": "cached_train_659",
+            "dhash_dist": 2,
+            "phash_dist": 6
+          },
+          {
+            "b_stem": "cached_test_110",
+            "a_stem": "cached_train_660",
+            "dhash_dist": 2,
+            "phash_dist": 0
+          },
+          {
+            "b_stem": "cached_test_112",
+            "a_stem": "cached_train_655",
+            "dhash_dist": 4,
+            "phash_dist": 4
+          },
+          {
+            "b_stem": "cached_test_112",
+            "a_stem": "cached_train_656",
+            "dhash_dist": 2,
+            "phash_dist": 6
+          },
+          {
+            "b_stem": "cached_test_112",
+            "a_stem": "cached_train_659",
+            "dhash_dist": 0,
+            "phash_dist": 0
+          },
+          {
+            "b_stem": "cached_test_112",
+            "a_stem": "cached_train_660",
+            "dhash_dist": 2,
+            "phash_dist": 6
+          },
+          {
+            "b_stem": "cached_test_113",
+            "a_stem": "cached_train_655",
+            "dhash_dist": 0,
+            "phash_dist": 4
+          },
+          {
+            "b_stem": "cached_test_113",
+            "a_stem": "cached_train_656",
+            "dhash_dist": 2,
+            "phash_dist": 2
+          },
+          {
+            "b_stem": "cached_test_113",
+            "a_stem": "cached_train_659",
+            "dhash_dist": 4,
+            "phash_dist": 4
+          }
+        ]
+      },
+      "val_vs_test": {
+        "source_group_overlap_count": 0,
+        "source_token_overlap_count": 0,
+        "raw_sha256_overlap_count": 0,
+        "rgb224_sha256_overlap_count": 0,
+        "perceptual_overlap_b_in_a": {
+          "confirmed_conj_pairs": 3,
+          "confirmed_conj_queries": 3,
+          "strict_either_pairs": 3,
+          "strict_either_queries": 3,
+          "moderate_either_pairs": 5,
+          "moderate_either_queries": 5
+        },
+        "perceptual_sample_pairs": [
+          {
+            "b_stem": "cached_test_249",
+            "a_stem": "cached_val_249",
+            "dhash_dist": 1,
+            "phash_dist": 0
+          },
+          {
+            "b_stem": "cached_test_256",
+            "a_stem": "cached_val_249",
+            "dhash_dist": 1,
+            "phash_dist": 0
+          },
+          {
+            "b_stem": "cached_test_258",
+            "a_stem": "cached_val_249",
+            "dhash_dist": 1,
+            "phash_dist": 0
+          }
+        ]
+      }
+    },
+    "assertions_passed": false,
+    "failures": [
+      "train_vs_val: confirmed_perceptual_conj_overlap=11",
+      "train_vs_test: rgb224_sha256_overlap=2",
+      "train_vs_test: confirmed_perceptual_conj_overlap=20",
+      "val_vs_test: confirmed_perceptual_conj_overlap=3"
+    ]
+  },
+  "repaired_hash_grouped_preview": {
+    "counts": {
+      "train": 1695,
+      "val": 365,
+      "test": 364
+    },
+    "perceptual_merges": 567,
+    "integrity": {
+      "thresholds": {
+        "strict_dhash_max": 4,
+        "strict_phash_max": 6,
+        "moderate_dhash_max": 6,
+        "moderate_phash_max": 8
+      },
+      "within_split": {
+        "train": {
+          "n": 1695,
+          "authentic_n": 289,
+          "manipulated_n": 1406,
+          "source_groups_n": 1296,
+          "within_raw_sha256_dups": 0,
+          "within_rgb224_sha256_dups": 0,
+          "within_perceptual": {
+            "confirmed_conj_pairs": 924,
+            "confirmed_conj_queries": 554,
+            "strict_either_pairs": 1454,
+            "strict_either_queries": 709,
+            "moderate_either_pairs": 1800,
+            "moderate_either_queries": 792,
+            "sample_pairs": [
+              [
+                142,
+                143,
+                4,
+                6
+              ],
+              [
+                144,
+                145,
+                2,
+                2
+              ],
+              [
+                146,
+                147,
+                2,
+                6
+              ],
+              [
+                148,
+                149,
+                0,
+                0
+              ],
+              [
+                150,
+                151,
+                4,
+                6
+              ],
+              [
+                152,
+                153,
+                4,
+                2
+              ],
+              [
+                154,
+                155,
+                4,
+                6
+              ],
+              [
+                156,
+                157,
+                4,
+                6
+              ]
+            ]
+          },
+          "ext_by_label": {
+            "0:.jpg": 289,
+            "1:.jpg": 1275,
+            "1:.png": 131
+          }
+        },
+        "val": {
+          "n": 365,
+          "authentic_n": 63,
+          "manipulated_n": 302,
+          "source_groups_n": 280,
+          "within_raw_sha256_dups": 0,
+          "within_rgb224_sha256_dups": 0,
+          "within_perceptual": {
+            "confirmed_conj_pairs": 188,
+            "confirmed_conj_queries": 119,
+            "strict_either_pairs": 214,
+            "strict_either_queries": 122,
+            "moderate_either_pairs": 227,
+            "moderate_either_queries": 124,
+            "sample_pairs": [
+              [
+                31,
+                32,
+                2,
+                2
+              ],
+              [
+                33,
+                34,
+                3,
+                4
+              ],
+              [
+                250,
+                251,
+                4,
+                4
+              ],
+              [
+                250,
+                252,
+                0,
+                2
+              ],
+              [
+                250,
+                253,
+                0,
+                0
+              ],
+              [
+                250,
+                254,
+                1,
+                0
+              ],
+              [
+                250,
+                255,
+                2,
+                2
+              ],
+              [
+                251,
+                252,
+                4,
+                4
+              ],
+              [
+                251,
+                253,
+                4,
+                4
+              ],
+              [
+                251,
+                255,
+                4,
+                2
+              ]
+            ]
+          },
+          "ext_by_label": {
+            "0:.jpg": 63,
+            "1:.jpg": 268,
+            "1:.png": 34
+          }
+        },
+        "test": {
+          "n": 364,
+          "authentic_n": 62,
+          "manipulated_n": 302,
+          "source_groups_n": 279,
+          "within_raw_sha256_dups": 0,
+          "within_rgb224_sha256_dups": 2,
+          "within_perceptual": {
+            "confirmed_conj_pairs": 198,
+            "confirmed_conj_queries": 118,
+            "strict_either_pairs": 239,
+            "strict_either_queries": 122,
+            "moderate_either_pairs": 272,
+            "moderate_either_queries": 128,
+            "sample_pairs": [
+              [
+                31,
+                32,
+                4,
+                2
+              ],
+              [
+                31,
+                33,
+                3,
+                2
+              ],
+              [
+                31,
+                35,
+                3,
+                2
+              ],
+              [
+                31,
+                36,
+                4,
+                6
+              ],
+              [
+                31,
+                37,
+                2,
+                2
+              ],
+              [
+                31,
+                38,
+                3,
+                6
+              ],
+              [
+                31,
+                39,
+                2,
+                4
+              ],
+              [
+                32,
+                33,
+                3,
+                4
+              ],
+              [
+                32,
+                35,
+                3,
+                4
+              ],
+              [
+                32,
+                37,
+                4,
+                4
+              ],
+              [
+                32,
+                38,
+                3,
+                6
+              ],
+              [
+                33,
+                35,
+                4,
+                4
+              ]
+            ]
+          },
+          "ext_by_label": {
+            "0:.jpg": 62,
+            "1:.jpg": 270,
+            "1:.png": 32
+          }
+        }
+      },
+      "cross_split": {
+        "train_vs_val": {
+          "source_group_overlap_count": 0,
+          "source_token_overlap_count": 0,
+          "raw_sha256_overlap_count": 0,
+          "rgb224_sha256_overlap_count": 0,
+          "perceptual_overlap_b_in_a": {
+            "confirmed_conj_pairs": 0,
+            "confirmed_conj_queries": 0,
+            "strict_either_pairs": 102,
+            "strict_either_queries": 45,
+            "moderate_either_pairs": 174,
+            "moderate_either_queries": 72
+          },
+          "perceptual_sample_pairs": [
+            {
+              "b_stem": "cached_train_1105",
+              "a_stem": "cached_train_1114",
+              "dhash_dist": 4,
+              "phash_dist": 12
+            },
+            {
+              "b_stem": "cached_train_1681",
+              "a_stem": "cached_train_1680",
+              "dhash_dist": 6,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_961",
+              "a_stem": "cached_train_968",
+              "dhash_dist": 3,
+              "phash_dist": 10
+            },
+            {
+              "b_stem": "cached_train_1675",
+              "a_stem": "cached_train_1674",
+              "dhash_dist": 11,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_1150",
+              "a_stem": "cached_train_1153",
+              "dhash_dist": 2,
+              "phash_dist": 14
+            },
+            {
+              "b_stem": "cached_train_440",
+              "a_stem": "cached_train_441",
+              "dhash_dist": 4,
+              "phash_dist": 10
+            },
+            {
+              "b_stem": "cached_train_944",
+              "a_stem": "cached_train_945",
+              "dhash_dist": 3,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_585",
+              "a_stem": "cached_train_582",
+              "dhash_dist": 7,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_585",
+              "a_stem": "cached_train_586",
+              "dhash_dist": 7,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_1664",
+              "a_stem": "cached_train_1665",
+              "dhash_dist": 4,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_855",
+              "a_stem": "cached_train_860",
+              "dhash_dist": 4,
+              "phash_dist": 16
+            },
+            {
+              "b_stem": "cached_train_855",
+              "a_stem": "cached_train_852",
+              "dhash_dist": 4,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_855",
+              "a_stem": "cached_train_853",
+              "dhash_dist": 3,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_855",
+              "a_stem": "cached_train_854",
+              "dhash_dist": 4,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_855",
+              "a_stem": "cached_train_859",
+              "dhash_dist": 5,
+              "phash_dist": 6
+            }
+          ]
+        },
+        "train_vs_test": {
+          "source_group_overlap_count": 0,
+          "source_token_overlap_count": 0,
+          "raw_sha256_overlap_count": 0,
+          "rgb224_sha256_overlap_count": 0,
+          "perceptual_overlap_b_in_a": {
+            "confirmed_conj_pairs": 0,
+            "confirmed_conj_queries": 0,
+            "strict_either_pairs": 182,
+            "strict_either_queries": 88,
+            "moderate_either_pairs": 300,
+            "moderate_either_queries": 118
+          },
+          "perceptual_sample_pairs": [
+            {
+              "b_stem": "cached_train_798",
+              "a_stem": "cached_train_811",
+              "dhash_dist": 0,
+              "phash_dist": 14
+            },
+            {
+              "b_stem": "cached_train_798",
+              "a_stem": "cached_train_812",
+              "dhash_dist": 0,
+              "phash_dist": 14
+            },
+            {
+              "b_stem": "cached_test_291",
+              "a_stem": "cached_test_295",
+              "dhash_dist": 2,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_29",
+              "a_stem": "cached_train_30",
+              "dhash_dist": 3,
+              "phash_dist": 12
+            },
+            {
+              "b_stem": "cached_train_16",
+              "a_stem": "cached_train_18",
+              "dhash_dist": 1,
+              "phash_dist": 12
+            },
+            {
+              "b_stem": "cached_train_1424",
+              "a_stem": "cached_train_1427",
+              "dhash_dist": 11,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_1642",
+              "a_stem": "cached_train_1643",
+              "dhash_dist": 3,
+              "phash_dist": 12
+            },
+            {
+              "b_stem": "cached_train_1642",
+              "a_stem": "cached_train_1646",
+              "dhash_dist": 3,
+              "phash_dist": 12
+            },
+            {
+              "b_stem": "cached_train_118",
+              "a_stem": "cached_train_119",
+              "dhash_dist": 2,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_val_304",
+              "a_stem": "cached_val_307",
+              "dhash_dist": 1,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_469",
+              "a_stem": "cached_train_477",
+              "dhash_dist": 3,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_470",
+              "a_stem": "cached_train_477",
+              "dhash_dist": 5,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_471",
+              "a_stem": "cached_train_477",
+              "dhash_dist": 2,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_474",
+              "a_stem": "cached_train_477",
+              "dhash_dist": 4,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_478",
+              "a_stem": "cached_train_477",
+              "dhash_dist": 2,
+              "phash_dist": 10
+            }
+          ]
+        },
+        "val_vs_test": {
+          "source_group_overlap_count": 0,
+          "source_token_overlap_count": 0,
+          "raw_sha256_overlap_count": 0,
+          "rgb224_sha256_overlap_count": 0,
+          "perceptual_overlap_b_in_a": {
+            "confirmed_conj_pairs": 0,
+            "confirmed_conj_queries": 0,
+            "strict_either_pairs": 21,
+            "strict_either_queries": 13,
+            "moderate_either_pairs": 41,
+            "moderate_either_queries": 28
+          },
+          "perceptual_sample_pairs": [
+            {
+              "b_stem": "cached_train_1452",
+              "a_stem": "cached_train_1453",
+              "dhash_dist": 2,
+              "phash_dist": 8
+            },
+            {
+              "b_stem": "cached_train_1318",
+              "a_stem": "cached_train_1316",
+              "dhash_dist": 7,
+              "phash_dist": 4
+            },
+            {
+              "b_stem": "cached_train_1318",
+              "a_stem": "cached_train_1319",
+              "dhash_dist": 6,
+              "phash_dist": 4
+            },
+            {
+              "b_stem": "cached_train_1318",
+              "a_stem": "cached_train_1320",
+              "dhash_dist": 8,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_1318",
+              "a_stem": "cached_train_1321",
+              "dhash_dist": 7,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_1318",
+              "a_stem": "cached_train_1323",
+              "dhash_dist": 8,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_1318",
+              "a_stem": "cached_train_1324",
+              "dhash_dist": 7,
+              "phash_dist": 4
+            },
+            {
+              "b_stem": "cached_train_1318",
+              "a_stem": "cached_train_1325",
+              "dhash_dist": 7,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_1318",
+              "a_stem": "cached_train_1327",
+              "dhash_dist": 5,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_114",
+              "a_stem": "cached_train_109",
+              "dhash_dist": 3,
+              "phash_dist": 16
+            },
+            {
+              "b_stem": "cached_train_114",
+              "a_stem": "cached_train_113",
+              "dhash_dist": 2,
+              "phash_dist": 14
+            },
+            {
+              "b_stem": "cached_train_1146",
+              "a_stem": "cached_train_1138",
+              "dhash_dist": 12,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_train_992",
+              "a_stem": "cached_train_991",
+              "dhash_dist": 3,
+              "phash_dist": 10
+            },
+            {
+              "b_stem": "cached_val_288",
+              "a_stem": "cached_val_292",
+              "dhash_dist": 12,
+              "phash_dist": 6
+            },
+            {
+              "b_stem": "cached_val_291",
+              "a_stem": "cached_val_292",
+              "dhash_dist": 13,
+              "phash_dist": 4
+            }
+          ]
+        }
+      },
+      "assertions_passed": true,
+      "failures": []
+    }
+  }
+}

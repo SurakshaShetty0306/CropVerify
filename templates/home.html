@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}CropVerify — AI-Assisted Crop Insurance Claim Verification{% endblock %}
+{% block content %}
+
+<div class="card hero-card">
+  <span class="badge" style="margin-bottom:8px;">CropVerify Agricultural Insurance Portal</span>
+  <h1 style="margin:0 0 6px; font-size:1.75rem; color:var(--primary-dark);">AI-Assisted Crop Insurance Claim Verification</h1>
+  <p style="margin:0 0 18px; font-size:1.05rem; color:var(--muted);">
+    Submit and track crop insurance claims with supporting evidence for verification.
+  </p>
+
+  <div class="grid-2">
+    <div class="portal-box">
+      <h3 style="margin-bottom:6px;">Farmer Portal</h3>
+      <p class="muted" style="margin:0 0 14px;">Sign in with your registered mobile number to manage your profile, register field boundaries, submit claims, and track verification status.</p>
+      {% if current_role == 'farmer' and current_farmer %}
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+          <a href="/farmer/dashboard" class="btn">Open Farmer Dashboard</a>
+          <a href="/claim/new" class="btn btn-secondary">Submit New Claim</a>
+        </div>
+      {% else %}
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+          <a href="/login" class="btn">Farmer Login</a>
+          <a href="/login?mode=register" class="btn btn-secondary">Register as Farmer</a>
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="portal-box">
+      <h3 style="margin-bottom:6px;">Insurance Officer Portal</h3>
+      <p class="muted" style="margin:0 0 14px;">Authorized officer access to inspect combined photo and satellite evidence assessments, review priorities, and record claim decisions.</p>
+      {% if current_role == 'officer' %}
+        <a href="/dashboard" class="btn">Open Officer Dashboard</a>
+      {% else %}
+        <a href="/officer/login" class="btn btn-secondary">Officer Login</a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

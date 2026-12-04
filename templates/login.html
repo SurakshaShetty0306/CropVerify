@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}Farmer Login &amp; Registration — CropVerify{% endblock %}
+{% block content %}
+
+{% if error %}
+<div class="warn"><b>Authentication Notice:</b> {{ error }}</div>
+{% endif %}
+
+<div class="grid-2">
+  <div class="card">
+    <h2>Farmer Login</h2>
+    <p class="muted">Log in with your registered mobile number to access your profile, registered fields, and claim submissions.</p>
+    <form method="post" action="/login">
+      <input type="hidden" name="next" value="{{ request.args.get('next', '/farmer/dashboard') }}">
+      <label for="lphone">Registered Mobile Number</label>
+      <input id="lphone" name="phone" placeholder="10-digit mobile number" required>
+      <label for="lpass">Password</label>
+      <input id="lpass" name="password" type="password" placeholder="Enter your password" required>
+      <button type="submit" style="width:100%; margin-top:12px;">Login to Farmer Dashboard</button>
+    </form>
+
+    <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;">
+    <h3 style="margin-bottom:6px;">SMS OTP Login</h3>
+    {% if otp_status.configured %}
+      <p class="muted">SMS OTP enabled via {{ otp_status.provider }}. Codes expire in {{ (otp_status.code_ttl_sec // 60) }} min (max {{ otp_status.max_verify_attempts }} attempts; {{ otp_status.resend_cooldown_sec }}s resend cooldown).</p>
+      <div class="row-inline">
+        <input id="otpPhone" placeholder="10-digit mobile number">
+        <button type="button" id="sendOtpBtn" class="btn-secondary" onclick="sendOtp()">Send OTP</button>
+      </div>
+      <div class="row-inline" style="margin-top:8px;">
+        <input id="otpCode" placeholder="Enter SMS OTP code">
+        <button type="button" onclick="verifyOtp()">Verify &amp; Login</button>
+      </div>
+      <p id="otpMsg" class="muted" style="margin-top:6px;"></p>
+    {% else %}
+      <div class="info" style="font-size:0.86rem;">
+        <b>SMS OTP Provider Not Configured ({{ otp_status.provider }}):</b>
+        Live SMS OTP requires setting <code>{{ otp_status.missing_env|join(', ') }}</code>.
+        Use registered mobile number + password login until an SMS provider is configured.
+      </div>
+    {% endif %}
+  </div>
+
+  <div class="card" style="{{ 'border:2px solid var(--primary);' if mode == 'register' else '' }}">
+    <h2>Register Farmer Account</h2>
+    <p class="muted">Create a farmer profile to register agricultural fields and submit crop insurance claims.</p>
+    <form method="post" action="/register">
+      <label for="rname">Full Name</label>
+      <input id="rname" name="name" placeholder="e.g. Ramesh Shetty" required>
+      <label for="rphone">Mobile Number</label>
+      <input id="rphone" name="phone" placeholder="10-digit mobile number" required>
+      <div class="row-inline">
+        <div>
+          <label for="rdistrict">District</label>
+          <input id="rdistrict" name="district" placeholder="e.g. Udupi">
+        </div>
+        <div>
+          <label for="rvillage">Village / Hobli</label>
+          <input id="rvillage" name="village" placeholder="e.g. Brahmavar">
+        </div>
+      </div>
+      <label for="rcrop">Primary Crop</label>
+      <select id="rcrop" name="preferred_crop">
+        <option value="Paddy">Paddy</option>
+        <option value="Wheat">Wheat</option>
+        <option value="Maize">Maize</option>
+        <option value="Sugarcane">Sugarcane</option>
+        <option value="Cotton">Cotton</option>
+        <option value="Groundnut">Groundnut</option>
+        <option value="Other">Other</option>
+      </select>
+      <label for="rpass">Password (minimum 6 characters)</label>
+      <input id="rpass" name="password" type="password" minlength="6" placeholder="Create password" required>
+      <button type="submit" style="width:100%; margin-top:12px;">Create Farmer Account</button>
+    </form>
+  </div>
+</div>
+
+{% if otp_status.configured %}
+<script>
+let otpCooldownTimer = null;
+function startOtpCooldown(sec) {
+  const btn = document.getElementById('sendOtpBtn');
+  if (!btn) return;
+  let rem = sec;
+  btn.disabled = true;
+  if (otpCooldownTimer) clearInterval(otpCooldownTimer);
+  btn.textContent = 'Resend (' + rem + 's)';
+  otpCooldownTimer = setInterval(() => {
+    rem -= 1;
+    if (rem <= 0) {
+      clearInterval(otpCooldownTimer);
+      btn.disabled = false;
+      btn.textContent = 'Send OTP';
+    } else {
+      btn.textContent = 'Resend (' + rem + 's)';
+    }
+  }, 1000);
+}
+async function sendOtp() {
+  const phone = document.getElementById('otpPhone').value.trim();
+  const msgEl = document.getElementById('otpMsg');
+  msgEl.textContent = 'Requesting SMS OTP...';
+  const r = await fetch('/auth/otp/request', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ phone }) });
+  const j = await r.json();
+  if (j.ok) {
+    msgEl.textContent = 'OTP sent to ' + j.to + '. Enter the SMS code above.';
+    startOtpCooldown(j.cooldown_sec || 60);
+  } else {
+    msgEl.textContent = j.error || 'Could not send OTP.';
+  }
+}
+async function verifyOtp() {
+  const phone = document.getElementById('otpPhone').value.trim();
+  const code = document.getElementById('otpCode').value.trim();
+  const msgEl = document.getElementById('otpMsg');
+  msgEl.textContent = 'Verifying OTP...';
+  const r = await fetch('/auth/otp/verify', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ phone, code }) });
+  const j = await r.json();
+  if (j.url) location = j.url;
+  else msgEl.textContent = j.error || 'Invalid OTP.';
+}
+</script>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,372 @@
+{
+  "arch": "unet_resnet18_6ch",
+  "model_name": "ForensicUNetResNet18 (RGB + SRM3/5 + Native ELA 6-ch + Pixel Localization)",
+  "dataset": "Multi-dataset leakage-free (IMD2020 + CASIA2.0 + CocoGlide train/val/test; Columbia & Coverage held-out)",
+  "in_channels": 6,
+  "input_size": 224,
+  "mask_size": 112,
+  "ela_quality": 90,
+  "num_parameters": 13468770,
+  "epochs_trained": 6,
+  "best_epoch": 6,
+  "decision_threshold": 0.5,
+  "mask_threshold": 0.5,
+  "calibration": {
+    "method": "temperature_scaling",
+    "temperature": 1.3,
+    "calibrated_on_domain": "Public manipulation val split (IMD2020 + CASIA2.0 + CocoGlide) \u2014 NOT agricultural field photos",
+    "val_before": {
+      "ece_10bin": 0.0559,
+      "brier": 0.2273
+    },
+    "val_after": {
+      "ece_10bin": 0.0538,
+      "brier": 0.2264
+    },
+    "combined_test_before": {
+      "ece_10bin": 0.0884,
+      "brier": 0.1906
+    },
+    "combined_test_after": {
+      "ece_10bin": 0.1098,
+      "brier": 0.1952
+    }
+  },
+  "split_counts": {
+    "imd2020": {
+      "train": 1714,
+      "val": 359,
+      "test": 351
+    },
+    "casia2": {
+      "train": 3124,
+      "val": 2353,
+      "test": 667
+    },
+    "cocoglide": {
+      "train": 716,
+      "val": 154,
+      "test": 154
+    },
+    "columbia_cross": 363,
+    "coverage_cross": 200,
+    "train_extracted": 5554,
+    "val_extracted": 2866
+  },
+  "val_metrics": {
+    "n": 628,
+    "authentic_n": 314,
+    "manipulated_n": 314,
+    "threshold": 0.5,
+    "accuracy": 0.6401,
+    "balanced_accuracy": 0.6401,
+    "precision": 0.6183,
+    "recall": 0.7325,
+    "specificity": 0.5478,
+    "f1_score": 0.6706,
+    "roc_auc": 0.6709,
+    "ece_10bin": 0.0538,
+    "brier": 0.2264,
+    "confusion_matrix": {
+      "tn": 172,
+      "fp": 142,
+      "fn": 84,
+      "tp": 230
+    }
+  },
+  "val_localization": {
+    "evaluated_manip_masks_n": 2266,
+    "evaluated_auth_images_n": 600,
+    "mask_threshold": 0.5,
+    "pixel_precision": 0.2219,
+    "pixel_recall": 0.1698,
+    "mask_f1": 0.1391,
+    "mask_iou": 0.0965,
+    "manip_mean_pred_area_pct": 3.19,
+    "manip_mean_gt_area_pct": 11.45,
+    "auth_mean_false_area_pct": 2.14
+  },
+  "test_metrics": {
+    "n": 1172,
+    "authentic_n": 600,
+    "manipulated_n": 572,
+    "threshold": 0.5,
+    "accuracy": 0.7176,
+    "balanced_accuracy": 0.7189,
+    "precision": 0.6862,
+    "recall": 0.7762,
+    "specificity": 0.6617,
+    "f1_score": 0.7285,
+    "roc_auc": 0.7745,
+    "ece_10bin": 0.1098,
+    "brier": 0.1952,
+    "confusion_matrix": {
+      "tn": 397,
+      "fp": 203,
+      "fn": 128,
+      "tp": 444
+    },
+    "raw_ece_10bin": 0.0884,
+    "raw_brier": 0.1906
+  },
+  "test_localization": {
+    "evaluated_manip_masks_n": 572,
+    "evaluated_auth_images_n": 600,
+    "mask_threshold": 0.5,
+    "pixel_precision": 0.2391,
+    "pixel_recall": 0.1992,
+    "mask_f1": 0.1608,
+    "mask_iou": 0.1134,
+    "manip_mean_pred_area_pct": 6.49,
+    "manip_mean_gt_area_pct": 9.85,
+    "auth_mean_false_area_pct": 2.36
+  },
+  "per_dataset_test_metrics": {
+    "IMD2020_test": {
+      "n": 351,
+      "authentic_n": 62,
+      "manipulated_n": 289,
+      "threshold": 0.5,
+      "accuracy": 0.7151,
+      "balanced_accuracy": 0.5483,
+      "precision": 0.8412,
+      "recall": 0.8062,
+      "specificity": 0.2903,
+      "f1_score": 0.8233,
+      "roc_auc": 0.6028,
+      "ece_10bin": 0.2799,
+      "brier": 0.2223,
+      "confusion_matrix": {
+        "tn": 18,
+        "fp": 44,
+        "fn": 56,
+        "tp": 233
+      },
+      "raw_ece_10bin": 0.2684,
+      "raw_brier": 0.2182
+    },
+    "IMD2020_test_jpg": {
+      "n": 315,
+      "authentic_n": 62,
+      "manipulated_n": 253,
+      "threshold": 0.5,
+      "accuracy": 0.6952,
+      "balanced_accuracy": 0.5424,
+      "precision": 0.8204,
+      "recall": 0.7945,
+      "specificity": 0.2903,
+      "f1_score": 0.8072,
+      "roc_auc": 0.5982,
+      "ece_10bin": 0.2609,
+      "brier": 0.2246,
+      "confusion_matrix": {
+        "tn": 18,
+        "fp": 44,
+        "fn": 52,
+        "tp": 201
+      }
+    },
+    "CASIA2_test": {
+      "n": 667,
+      "authentic_n": 461,
+      "manipulated_n": 206,
+      "threshold": 0.5,
+      "accuracy": 0.7526,
+      "balanced_accuracy": 0.7324,
+      "precision": 0.5858,
+      "recall": 0.6796,
+      "specificity": 0.7852,
+      "f1_score": 0.6292,
+      "roc_auc": 0.7959,
+      "ece_10bin": 0.101,
+      "brier": 0.1746,
+      "confusion_matrix": {
+        "tn": 362,
+        "fp": 99,
+        "fn": 66,
+        "tp": 140
+      },
+      "raw_ece_10bin": 0.092,
+      "raw_brier": 0.1688
+    },
+    "CocoGlide_test": {
+      "n": 154,
+      "authentic_n": 77,
+      "manipulated_n": 77,
+      "threshold": 0.5,
+      "accuracy": 0.5714,
+      "balanced_accuracy": 0.5714,
+      "precision": 0.542,
+      "recall": 0.9221,
+      "specificity": 0.2208,
+      "f1_score": 0.6827,
+      "roc_auc": 0.7308,
+      "ece_10bin": 0.0886,
+      "brier": 0.2229,
+      "confusion_matrix": {
+        "tn": 17,
+        "fp": 60,
+        "fn": 6,
+        "tp": 71
+      },
+      "raw_ece_10bin": 0.1082,
+      "raw_brier": 0.2216
+    },
+    "Columbia_cross": {
+      "n": 363,
+      "authentic_n": 183,
+      "manipulated_n": 180,
+      "threshold": 0.5,
+      "accuracy": 0.686,
+      "balanced_accuracy": 0.6866,
+      "precision": 0.6587,
+      "recall": 0.7611,
+      "specificity": 0.612,
+      "f1_score": 0.7062,
+      "roc_auc": 0.7151,
+      "ece_10bin": 0.1269,
+      "brier": 0.2233,
+      "confusion_matrix": {
+        "tn": 112,
+        "fp": 71,
+        "fn": 43,
+        "tp": 137
+      },
+      "raw_ece_10bin": 0.1105,
+      "raw_brier": 0.2183
+    },
+    "Coverage_cross": {
+      "n": 200,
+      "authentic_n": 100,
+      "manipulated_n": 100,
+      "threshold": 0.5,
+      "accuracy": 0.495,
+      "balanced_accuracy": 0.495,
+      "precision": 0.497,
+      "recall": 0.83,
+      "specificity": 0.16,
+      "f1_score": 0.6217,
+      "roc_auc": 0.5041,
+      "ece_10bin": 0.0797,
+      "brier": 0.2592,
+      "confusion_matrix": {
+        "tn": 16,
+        "fp": 84,
+        "fn": 17,
+        "tp": 83
+      },
+      "raw_ece_10bin": 0.1054,
+      "raw_brier": 0.2646
+    },
+    "Combined_test": {
+      "n": 1172,
+      "authentic_n": 600,
+      "manipulated_n": 572,
+      "threshold": 0.5,
+      "accuracy": 0.7176,
+      "balanced_accuracy": 0.7189,
+      "precision": 0.6862,
+      "recall": 0.7762,
+      "specificity": 0.6617,
+      "f1_score": 0.7285,
+      "roc_auc": 0.7745,
+      "ece_10bin": 0.1098,
+      "brier": 0.1952,
+      "confusion_matrix": {
+        "tn": 397,
+        "fp": 203,
+        "fn": 128,
+        "tp": 444
+      },
+      "raw_ece_10bin": 0.0884,
+      "raw_brier": 0.1906
+    }
+  },
+  "per_dataset_localization": {
+    "IMD2020_test": {
+      "evaluated_manip_masks_n": 289,
+      "evaluated_auth_images_n": 62,
+      "mask_threshold": 0.5,
+      "pixel_precision": 0.2522,
+      "pixel_recall": 0.2285,
+      "mask_f1": 0.1663,
+      "mask_iou": 0.1136,
+      "manip_mean_pred_area_pct": 4.89,
+      "manip_mean_gt_area_pct": 6.91,
+      "auth_mean_false_area_pct": 4.49
+    },
+    "IMD2020_test_jpg": {
+      "evaluated_manip_masks_n": 253,
+      "evaluated_auth_images_n": 62,
+      "mask_threshold": 0.5,
+      "pixel_precision": 0.2457,
+      "pixel_recall": 0.2241,
+      "mask_f1": 0.1606,
+      "mask_iou": 0.1106,
+      "manip_mean_pred_area_pct": 4.7,
+      "manip_mean_gt_area_pct": 6.79,
+      "auth_mean_false_area_pct": 4.49
+    },
+    "CASIA2_test": {
+      "evaluated_manip_masks_n": 206,
+      "evaluated_auth_images_n": 461,
+      "mask_threshold": 0.5,
+      "pixel_precision": 0.084,
+      "pixel_recall": 0.0805,
+      "mask_f1": 0.0552,
+      "mask_iou": 0.0362,
+      "manip_mean_pred_area_pct": 3.27,
+      "manip_mean_gt_area_pct": 6.73,
+      "auth_mean_false_area_pct": 1.18
+    },
+    "CocoGlide_test": {
+      "evaluated_manip_masks_n": 77,
+      "evaluated_auth_images_n": 77,
+      "mask_threshold": 0.5,
+      "pixel_precision": 0.605,
+      "pixel_recall": 0.4066,
+      "mask_f1": 0.4232,
+      "mask_iou": 0.3194,
+      "manip_mean_pred_area_pct": 21.1,
+      "manip_mean_gt_area_pct": 29.24,
+      "auth_mean_false_area_pct": 7.77
+    },
+    "Columbia_cross": {
+      "evaluated_manip_masks_n": 180,
+      "evaluated_auth_images_n": 183,
+      "mask_threshold": 0.5,
+      "pixel_precision": 0.035,
+      "pixel_recall": 0.0659,
+      "mask_f1": 0.0381,
+      "mask_iou": 0.0209,
+      "manip_mean_pred_area_pct": 3.93,
+      "manip_mean_gt_area_pct": 4.6,
+      "auth_mean_false_area_pct": 3.1
+    },
+    "Coverage_cross": {
+      "evaluated_manip_masks_n": 100,
+      "evaluated_auth_images_n": 100,
+      "mask_threshold": 0.5,
+      "pixel_precision": 0.2258,
+      "pixel_recall": 0.217,
+      "mask_f1": 0.1683,
+      "mask_iou": 0.1064,
+      "manip_mean_pred_area_pct": 7.04,
+      "manip_mean_gt_area_pct": 11.26,
+      "auth_mean_false_area_pct": 6.87
+    },
+    "Combined_test": {
+      "evaluated_manip_masks_n": 572,
+      "evaluated_auth_images_n": 600,
+      "mask_threshold": 0.5,
+      "pixel_precision": 0.2391,
+      "pixel_recall": 0.1992,
+      "mask_f1": 0.1608,
+      "mask_iou": 0.1134,
+      "manip_mean_pred_area_pct": 6.49,
+      "manip_mean_gt_area_pct": 9.85,
+      "auth_mean_false_area_pct": 2.36
+    }
+  },
+  "limitations": "Trained & temperature-calibrated on public digital forgery datasets (IMD2020, CASIA2.0, CocoGlide), evaluated unseen on Columbia & Coverage. NOT trained or calibrated on agricultural crop damage photographs."
+}

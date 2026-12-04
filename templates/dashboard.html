@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Officer Dashboard — CropVerify (AI-Assisted Claim Verification){% endblock %}
+{% block content %}
+<div class="card" style="border-left:4px solid var(--primary); padding:14px 18px;">
+  <span class="badge">Authorized Officer Portal</span>
+  <h2 style="margin:4px 0 4px;">AI-Assisted Crop Insurance Claim Verification Dashboard</h2>
+  <p class="muted" style="margin:0;">
+    Review priority supports manual officer verification based on photo forensics, field-boundary checks, and live Sentinel-2 evidence. Review score is not a fraud probability.
+    {% if hidden_test_count %}
+      ({{ hidden_test_count }} offline/demo test record(s) hidden.)
+    {% endif %}
+  </p>
+</div>
+
+<div class="kpi-grid">
+  <div class="kpi"><div class="val">{{ stats.total }}</div><div class="lbl">Total Claims</div></div>
+  <div class="kpi"><div class="val" style="color:#8c1d1d;">{{ stats.high }}</div><div class="lbl">High Priority</div></div>
+  <div class="kpi"><div class="val" style="color:#7c5800;">{{ stats.medium }}</div><div class="lbl">Medium Priority</div></div>
+  <div class="kpi"><div class="val" style="color:#14532d;">{{ stats.low }}</div><div class="lbl">Low Priority</div></div>
+  <div class="kpi"><div class="val">{{ stats.pending }}</div><div class="lbl">In Review / Pending</div></div>
+  <div class="kpi"><div class="val" style="color:#14532d;">{{ stats.approved }}</div><div class="lbl">Approved</div></div>
+</div>
+
+<div class="card">
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+    <h3 style="margin:0;">Submitted Claims Queue</h3>
+    <div style="display:flex; flex-wrap:wrap; gap:6px;">
+      {% for f_opt in ('All', 'High', 'Medium', 'Low', 'Pending') %}
+      <a href="/dashboard?filter={{ f_opt }}&status={{ active_status|urlencode }}&q={{ search_q|urlencode }}" class="btn {{ '' if active_filter == f_opt else 'btn-secondary' }}" style="padding:6px 12px; font-size:0.85rem;">{{ f_opt }}</a>
+      {% endfor %}
+      <a href="/dashboard/export.csv" class="btn btn-secondary" style="padding:6px 12px; font-size:0.85rem;">Export CSV</a>
+    </div>
+  </div>
+
+  <form method="get" action="/dashboard" style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px;">
+    <input type="hidden" name="filter" value="{{ active_filter }}">
+    <input name="q" value="{{ search_q }}" placeholder="Search Claim ID, farmer name, mobile, district, or field..." style="flex:2 1 240px;">
+    <select name="status" style="flex:1 1 200px;">
+      <option value="All" {{ 'selected' if active_status == 'All' else '' }}>All Claim Statuses</option>
+      {% for st_opt in workflow_statuses %}
+      <option value="{{ st_opt }}" {{ 'selected' if active_status == st_opt else '' }}>{{ st_opt }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" style="padding:9px 14px;">Filter</button>
+    {% if search_q or active_status != 'All' or active_filter != 'All' %}
+      <a href="/dashboard" class="btn btn-secondary" style="padding:9px 12px;">Reset</a>
+    {% endif %}
+  </form>
+
+  {% if rows %}
+  <table>
+    <tr><th>Claim ID</th><th>Farmer &amp; Field</th><th>Priority</th><th>Satellite Evidence</th><th>Photo Evidence</th><th>Claim Status &amp; Decision</th><th>Actions</th></tr>
+    {% for r in rows %}
+    {% set sat = r.satellite %}
+    {% set dmode = sat.data_mode or ('UNAVAILABLE DATA' if sat.unavailable else ('OFFLINE TEST DATA' if sat.simulated else 'LIVE SATELLITE DATA')) %}
+    {% set st = r.workflow_status or 'Submitted' %}
+    {% set st_cls = 'Low' if st == 'Approved' else ('High' if st in ('Rejected', 'Additional Evidence Required') else 'Medium') %}
+    <tr>
+      <td><a href="/claim/{{ r.id }}"><b>{{ r.id }}</b></a><br><span class="muted">{{ r.damage_date }}</span></td>
+      <td>
+        <b>{{ r.farmer_name or 'Farmer' }}</b>
+        {% if r.farmer_phone %}<span class="muted">({{ r.farmer_phone }})</span>{% endif %}
+        <br><span class="muted">{{ r.district or '-' }} | {{ r.crop_type or 'Paddy' }} | {{ r.field_name or 'GPS Point' }}</span>
+      </td>
+      <td><span class="pill {{ r.result.level }}">{{ r.result.review_priority or r.result.level|upper }} ({{ r.result.score }})</span></td>
+      <td>
+        <span class="badge">{{ dmode }}</span><br>
+        <span class="muted">{% if sat.unavailable %}Unavailable{% else %}NDVI {{ sat.mean_ndvi if sat.mean_ndvi is not none else '-' }} | {{ sat.trend.status }}{% endif %}</span>
+      </td>
+      <td>
+        <span class="badge">{{ r.source|upper }}</span><br>
+        <span class="muted">ELA {{ r.photo.ela_score }}{% if r.photo.exact_duplicate_of or r.photo.near_duplicate_of %} | Duplicate!{% endif %}</span>
+      </td>
+      <td>
+        <span class="pill {{ st_cls }}">{{ st }}</span>
+        {% if r.decision %}<br><span class="muted">Decision: {{ r.decision }}{% if r.decided_by %} ({{ r.decided_by }}){% endif %}</span>{% endif %}
+      </td>
+      <td style="display:flex; flex-wrap:wrap; gap:6px;">
+        <a href="/claim/{{ r.id }}" class="btn" style="padding:5px 10px; font-size:0.78rem;">Combined Assessment</a>
+        <a href="/claim/{{ r.id }}/pdf" class="btn btn-secondary" style="padding:5px 10px; font-size:0.78rem;">PDF</a>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">No claims match this search or filter criteria.</p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,19 @@
+date,ndvi,clear_frac,quality_status,lat,lon,source,simulated
+2026-08-28,0.708,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-08-30,0.72,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-09-02,0.676,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-09-07,0.733,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-09-19,0.692,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-09-22,0.656,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-09-27,0.75,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-10-07,0.576,0.89,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-10-09,0.689,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-10-12,0.699,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-10-27,0.711,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-01,0.649,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-06,0.735,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-11,0.693,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-16,0.647,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-18,0.692,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-21,0.666,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False
+2026-12-01,0.723,1.0,VALID,13.4135,74.7285,Sentinel-2 L2A (Earth Search STAC),False

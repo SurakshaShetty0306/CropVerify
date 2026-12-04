@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Methodology &amp; Guide — CropVerify{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>CropVerify — AI-Assisted Claim Verification Architecture</h2>
+  <p>CropVerify is an AI-assisted decision-support platform. Each submitted claim passes through parallel photo forensics, GPS boundary checks, live Sentinel-2 satellite vegetation analysis, and rule-based Evidence Fusion:</p>
+  <ol>
+    <li><b>Claim &amp; GPS Input:</b> Captures Claim ID, farmer/crop details, damage date, GPS coordinates (or registered field boundary polygon), and live camera or uploaded crop damage photograph.</li>
+    <li><b>Photo Forensics (Image Processing &amp; Metadata Analysis):</b> Inspects EXIF metadata, editing software tags, global Error Level Analysis (ELA), 4&times;4 (16-region) Regional ELA, SHA-256 exact hash, perceptual dHash &amp; DCT pHash near-duplicates, and AI/stock/format provenance hints.</li>
+    <li><b>Satellite Analysis (Sentinel-2 NDVI &amp; SCL Quality):</b> Fetches real Sentinel-2 L2A imagery (via Google Earth Engine <code>COPERNICUS/S2_SR_HARMONIZED</code> or Earth Search STAC <code>sentinel-2-l2a</code>), masks pixels strictly to the registered field polygon or approximate 30 m GPS buffer, filters clouds/shadows using SCL classes 4, 5, and 6, computes mean/min/max NDVI from B8 and B4, and evaluates multi-date trends when at least 2 pre-claim and 1 post-claim usable observations exist.</li>
+    <li><b>Rule-Based Evidence Fusion:</b> Combines available signals into a transparent review priority: <b>LOW (&lt;{{ settings.medium_threshold }})</b>, <b>MEDIUM ({{ settings.medium_threshold }}&ndash;{{ settings.high_threshold - 1 }})</b>, or <b>HIGH (&ge;{{ settings.high_threshold }})</b>. Unavailable/unreliable satellite data adds 0 points.</li>
+    <li><b>Human-in-the-Loop Officer Decision:</b> Review score is <b>not</b> a fraud probability (<code>NOT_ASSESSED</code>). NDVI is supporting vegetation evidence only. A human claim officer makes the final decision (Approve, Field Visit, or Reject).</li>
+  </ol>
+</div>
+
+<div class="card">
+  <h3>Verified Scoring Rules &amp; Thresholds (Exact Code Match)</h3>
+  <table>
+    <tr><th>Parameter / Signal</th><th>Value / Points</th><th>Notes</th></tr>
+    <tr><td>Review Priority Bands</td><td>LOW &lt; {{ settings.medium_threshold }}, MEDIUM {{ settings.medium_threshold }}&ndash;{{ settings.high_threshold - 1 }}, HIGH &ge; {{ settings.high_threshold }}</td><td>Rule-based decision-support score (not an ML fraud probability)</td></tr>
+    <tr><td>SCL Clear Pixel Quality</td><td>VALID &ge; {{ (trend_cfg['min_clear'] * 100)|round }}%, PARTIAL &ge; {{ (trend_cfg['min_partial'] * 100)|round }}%</td><td>&lt;{{ (trend_cfg['min_partial'] * 100)|round }}% = UNRELIABLE (ignored in trend)</td></tr>
+    <tr><td>NDVI Trend Requirements</td><td>&ge;2 pre-claim &amp; &ge;1 post-claim usable images</td><td>Significant drop &ge;{{ (trend_cfg['drop_frac'] * 100)|round }}% below pre-claim median; persistent &ge;{{ trend_cfg['persist_count'] }} consecutive low images</td></tr>
+    <tr><td>Exact / Near Duplicate Photo</td><td>+{{ settings.exact_duplicate }} / +{{ settings.near_duplicate }} pts</td><td>SHA-256 exact match / dHash (&le;6) or pHash (&le;8) Hamming distance</td></tr>
+    <tr><td>AI Tool / Stock Site Tag</td><td>+{{ settings.ai_tool_name }} / +{{ settings.stock_or_web_name }} pts</td><td>Metadata hint only; stripped EXIF misses this</td></tr>
+    <tr><td>Phone Outside Field Boundary</td><td>+{{ settings.phone_outside_field }} pts</td><td>&gt;50 m outside registered polygon or &gt;200 m from center</td></tr>
+    <tr><td>Editing Software Tag / Global ELA Flag</td><td>+{{ settings.editing_software }} / +{{ settings.ela_flag }} pts</td><td>Software EXIF tag / Global ELA top-1% pixel delta &gt; 0.25</td></tr>
+    <tr><td>EXIF GPS Outside Field / EXIF vs Phone Mismatch</td><td>+{{ settings.exif_outside_field }} / +{{ settings.exif_phone_mismatch }} pts</td><td>EXIF GPS &gt;50 m outside polygon (&gt;200 m center) / &gt;300 m from phone GPS</td></tr>
+    <tr><td>Phone Clock Drift (&gt;10 min)</td><td>+{{ settings.clock_drift }} pts</td><td>Capture timestamp differs from server clock by &gt;600 s</td></tr>
+    <tr><td>No Satellite NDVI Drop</td><td>+{{ settings.no_satellite_drop }} pts</td><td>Applied only when real satellite trend status is OK</td></tr>
+    <tr><td>Gallery Upload / Missing EXIF (upload)</td><td>+{{ settings.gallery_upload }} / +{{ settings.missing_metadata_upload }} pts</td><td>Missing EXIF is flagged for review, never treated as fraud</td></tr>
+    <tr><td>Non-Camera Format / AI-Typical Dimensions</td><td>+{{ settings.non_camera_file_type }} / +{{ settings.ai_typical_size }} pts</td><td>Applied only when camera Make EXIF is absent</td></tr>
+  </table>
+</div>
+
+<div class="card">
+  <h3>Honest Limitations</h3>
+  <ul>
+    <li><b>No Trained ML Fraud Classifier:</b> All scoring weights are transparent, tunable expert rules—never a trained fraud-probability model.</li>
+    <li><b>NDVI Interpretation:</b> NDVI measures vegetation greenness/condition only; it cannot independently prove crop damage, insurance fraud, or damage cause.</li>
+    <li><b>Stripped Metadata / Screen Re-Photography:</b> Metadata checks miss stripped files; GPS boundary verification and Sentinel-2 NDVI act as independent checks.</li>
+  </ul>
+</div>
+{% endblock %}

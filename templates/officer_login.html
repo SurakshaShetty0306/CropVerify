@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Officer Portal Login — CropVerify{% endblock %}
+{% block content %}
+<div class="card" style="max-width:480px; margin:24px auto;">
+  <span class="badge" style="margin-bottom:6px;">Authorized Access</span>
+  <h2 style="margin-bottom:4px;">Insurance Officer Login</h2>
+  <p class="muted">Authorized claim officers can review submitted evidence assessments and record manual verification decisions.</p>
+
+  {% if error %}
+    <div class="warn">{{ error }}</div>
+  {% endif %}
+
+  {% if auth_blocked %}
+    <div class="warn">Officer login is locked until <code>CROPVERIFY_OFFICER_USER</code> and <code>CROPVERIFY_OFFICER_PASS</code> are configured.</div>
+  {% elif using_dev_defaults %}
+    <div class="info" style="font-size:0.84rem;">
+      <b>Local Development Mode:</b> Set <code>CROPVERIFY_OFFICER_USER</code> and <code>CROPVERIFY_OFFICER_PASS</code> before production deployment.
+      (Local dev credentials: <code>officer</code> / <code>cropverify-officer</code>)
+    </div>
+  {% endif %}
+
+  <form method="post" action="/officer/login">
+    <input type="hidden" name="next" value="{{ request.args.get('next', '/dashboard') }}">
+    <label for="ouser">Officer Username</label>
+    <input id="ouser" name="username" placeholder="Officer username" required>
+    <label for="opass">Officer Password</label>
+    <input id="opass" name="password" type="password" placeholder="Password" required>
+    <button type="submit" style="width:100%; margin-top:12px;">Login to Officer Dashboard</button>
+  </form>
+</div>
+{% endblock %}

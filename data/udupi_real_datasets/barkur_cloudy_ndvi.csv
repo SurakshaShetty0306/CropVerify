@@ -1,0 +1,14 @@
+date,ndvi,clear_frac,quality_status,lat,lon,source,simulated
+2026-08-08,0.217,1.0,VALID,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-08-30,0.006,0.56,PARTIAL,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-10-07,0.274,0.33,PARTIAL,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-10-09,0.108,0.67,PARTIAL,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-10-12,0.014,0.78,VALID,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-10-27,-0.003,0.89,VALID,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-01,0.199,1.0,VALID,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-06,-0.389,1.0,VALID,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-11,0.301,0.22,UNRELIABLE,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-16,0.195,0.89,VALID,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-18,0.245,0.56,PARTIAL,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-11-21,0.067,0.78,VALID,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
+2026-12-01,0.197,0.44,PARTIAL,13.469,74.732,Sentinel-2 L2A (Earth Search STAC),False
