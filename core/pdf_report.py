@@ -259,10 +259,15 @@ def _build_static_gps_map(claim: dict, width=540, height=300):
 
 
 def _ndvi_trend_drawing(series: list, baseline) -> Drawing | None:
-    """Render an NDVI time-series chart via ReportLab only when >=2 valid/partial observations exist."""
+    """Render an NDVI time-series chart via ReportLab only when >=2 adequate-coverage valid/partial observations exist."""
     valid_pts = [
         (i, s)
-        for i, s in enumerate([p for p in series if p.get("ndvi") is not None and p.get("status") != "UNRELIABLE"])
+        for i, s in enumerate([
+            p for p in series
+            if p.get("ndvi") is not None
+            and p.get("status") != "UNRELIABLE"
+            and (p.get("valid_pixel_count") is None or int(p.get("valid_pixel_count")) >= 9)
+        ])
     ]
     if len(valid_pts) < 2:
         return None
@@ -324,10 +329,13 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     story.append(Spacer(1, 6))
 
     story.append(Paragraph("1. Claim Details &amp; Combined Evidence Assessment", h2))
+    from .satellite import describe_acquisition_timing
+    sat_timing = describe_acquisition_timing(sat.get("selected_date"), claim.get("damage_date"))
+    timing_tag = f" [{sat_timing['timing']}]" if sat_timing.get("timing") else ""
     data_mode_top = sat.get("data_mode") or ("UNAVAILABLE DATA" if sat.get("unavailable") else "LIVE SATELLITE DATA")
     sat_brief = (
         f"{data_mode_top} ({sat.get('source') or '-'}); "
-        + (f"Date {sat.get('selected_date')}, Mean NDVI {sat.get('mean_ndvi')}, Trend {tr.get('status')}"
+        + (f"Date {sat.get('selected_date')}{timing_tag}, Mean NDVI {sat.get('mean_ndvi')}, Trend {tr.get('status')}"
            if not sat.get("unavailable") else "SATELLITE DATA UNAVAILABLE (0 pts added)")
     )
     photo_brief = (
@@ -450,12 +458,22 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     phone_coord_str = _fmt_coord(claim.get("phone"))
     if claim.get("phone") and phone_acc is not None:
         phone_coord_str = f"{phone_coord_str} (accuracy: +/-{phone_acc} m)"
+    sat_mode = sat.get("analysis_area_mode")
+    has_poly = sat_mode == "polygon" or (sat_mode is None and bool(claim.get("field_polygon") and len(claim.get("field_polygon")) >= 3))
+    poly_area = gps_res.get("area_ha") or claim.get("field_area_ha") or (sat.get("analysis_geometry") or {}).get("area_ha")
+    if has_poly:
+        area_lbl = f"{poly_area} ha" if poly_area is not None else "verified vertices"
+        sec3_area_mode = f"Registered Field Polygon ({area_lbl}; satellite & GPS checks evaluated against polygon; 30 m point buffer shown separately on map)"
+    elif sat_mode == "no_usable_geometry":
+        sec3_area_mode = "No usable geometry (missing coordinates and field boundary polygon)"
+    else:
+        sec3_area_mode = "Approximate 30 m GPS buffer only (no verified registered field polygon)"
     story.append(_kv_table([
         ["Photo Capture Mode", str(claim.get("source") or "-")],
         [field_coord_lbl, _fmt_coord(claim.get("field"))],
         ["Submitted Phone GPS", phone_coord_str],
         ["Photo EXIF GPS", _fmt_coord(exif.get("gps"))],
-        ["Analysis Area Mode", f"30 m approximate GPS buffer; Registered Field Polygon: {'Yes (' + str(gps_res.get('area_ha')) + ' ha)' if claim.get('field_polygon') else 'No (approximate 30 m point buffer only)'}"],
+        ["Analysis Area Mode", sec3_area_mode],
         ["Phone-to-Field Distance", phone_dist_str],
         ["Photo EXIF GPS Inside Field", exif_dist_str],
         ["Photo EXIF vs Phone Match", ep_match_str],
@@ -496,12 +514,18 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
               else ("ADEQUATE" if px_cnt is not None else "UNKNOWN"))
     )
     spatial_str = f"{spatial_cov} ({px_cnt} Sentinel-2 10 m pixel(s); >= 9 px / ~0.09 ha recommended)" if px_cnt is not None else spatial_cov
+    acq_timing_note = sat_timing.get("note") or sat.get("selected_date_timing_note")
+    acq_date_str = (
+        f"{sat.get('selected_date') or 'None'}"
+        + (f" [{acq_timing_note}]" if acq_timing_note else "")
+        + f" (Claim Date: {claim.get('damage_date') or '-'})"
+    )
     story.append(_kv_table([
         ["Data Classification & Status", f"{data_mode} | Processing Status: {sat.get('processing_status') or ('UNAVAILABLE' if sat.get('unavailable') else 'PROCESSED_OK')}"],
         ["Data Source & Collection", f"{sat.get('source') or '-'} | Collection: {sat.get('collection') or '-'}"],
         ["Sentinel-2 Scene / Item ID", sat.get("selected_scene_id") or "-"],
         ["Analysis Geometry", geom_label],
-        ["Acquisition Date & Cloud %", f"{sat.get('selected_date') or 'None'} | SCL Quality: {sat.get('selected_quality', 'UNAVAILABLE')} | Scene Cloud: {sat.get('cloud_pct') if sat.get('cloud_pct') is not None else '-'}%"],
+        ["Acquisition Date & Cloud %", f"{acq_date_str} | SCL Quality: {sat.get('selected_quality', 'UNAVAILABLE')} | Scene Cloud: {sat.get('cloud_pct') if sat.get('cloud_pct') is not None else '-'}%"],
         ["Cloud-Free Pixel Validity", valid_px_str],
         ["Spatial Sample Adequacy", spatial_str],
         ["NDVI Statistics", f"Mean: {sat.get('mean_ndvi')} | Min: {sat.get('min_ndvi')} | Max: {sat.get('max_ndvi')}"],

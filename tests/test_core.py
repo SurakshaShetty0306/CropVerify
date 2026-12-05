@@ -1313,6 +1313,263 @@ def test_phase2_integration_validation_and_complete_workflow(tmp_path):
         A.DB, A.UP, A.ALLOW_UPLOAD, satellite._stac = old_db, old_up, old_allow, old_stac
 
 
+def test_batch3a_pdf_section3_geometry_and_acquisition_timing_labels(tmp_path):
+    """Fix 1 & Fix 2: PDF Section 3 accurately describes analysis geometry, and Pre-claim/Claim-date/Post-claim labels work consistently."""
+    import app as A
+    import pymupdf
+    from core import pdf_report
+
+    assert satellite.describe_acquisition_timing("2026-10-10", "2026-10-20")["timing"] == "Pre-claim"
+    assert satellite.describe_acquisition_timing("2026-10-20", "2026-10-20")["timing"] == "Claim-date"
+    assert satellite.describe_acquisition_timing("2026-10-25", "2026-10-20")["timing"] == "Post-claim"
+
+    # Pre-claim selected image yields clear timing metadata & warning while keeping selected_date untouched
+    pkg_pre = satellite._package_success(
+        [
+            {"date": "2026-10-01", "ndvi": 0.65, "min_ndvi": 0.60, "max_ndvi": 0.70, "clear_frac": 1.0, "valid_pixel_count": 16, "total_pixel_count": 16},
+            {"date": "2026-10-10", "ndvi": 0.68, "min_ndvi": 0.62, "max_ndvi": 0.72, "clear_frac": 1.0, "valid_pixel_count": 16, "total_pixel_count": 16},
+        ],
+        "Sentinel-2 L2A (Earth Search STAC)", "sentinel-2-l2a", "LIVE SATELLITE DATA", "PROCESSED_OK",
+        dt.date(2026, 10, 20), [], 13.4135, 74.7285,
+        polygon=[[13.414, 74.728], [13.414, 74.729], [13.413, 74.729], [13.413, 74.728]],
+    )
+    assert pkg_pre["selected_date"] == "2026-10-10"
+    assert pkg_pre["selected_date_timing"] == "Pre-claim"
+    assert pkg_pre["selected_date_offset_days"] == -10
+    assert any("pre-claim" in w.lower() for w in pkg_pre["warnings"])
+
+    img_path = tmp_path / "CLM_B3A.jpg"
+    ela_path = tmp_path / "CLM_B3A_ela.png"
+    photo_img().save(img_path, "JPEG")
+    photo_img().save(ela_path, "PNG")
+
+    poly = [[13.414, 74.728], [13.414, 74.729], [13.413, 74.729], [13.413, 74.728]]
+    claim_poly = {
+        "id": "CLM_B3A",
+        "farmer_id": "f1",
+        "farmer_name": "Audit Farmer",
+        "district": "Udupi",
+        "crop_type": "Paddy",
+        "damage_date": "2026-10-20",
+        "cause": "Flood",
+        "field_name": "Plot A",
+        "field_polygon": poly,
+        "field_area_ha": 1.18,
+        "field": [13.4135, 74.7285],
+        "phone": [13.4135, 74.7285],
+        "source": "live",
+        "photo": {
+            "exif": {"make": "Canon", "model": "S", "gps": [13.4135, 74.7285], "datetime": "2026:10:20 10:00:00"},
+            "size": [640, 480], "format": "JPEG", "ela_score": 1.0, "ela_flag": False,
+            "sha256": "a" * 64, "dhash": "b" * 16, "phash_hex": "c" * 16,
+            "provenance_flags": [], "editing_software": False,
+        },
+        "gps": gps.check((13.4135, 74.7285), (13.4135, 74.7285), (13.4135, 74.7285), polygon=poly),
+        "satellite": pkg_pre,
+        "result": fusion.fuse(clean_photo(), G0, pkg_pre, "live", claim_id="CLM_B3A"),
+    }
+    pdf_poly = pdf_report.build_claim_pdf(claim_poly, str(tmp_path))
+    with pymupdf.open(stream=pdf_poly, filetype="pdf") as doc:
+        txt_poly = "\n".join(pg.get_text("text") for pg in doc)
+    assert "Registered Field Polygon (" in txt_poly and "30 m approximate GPS buffer; Registered Field Polygon" not in txt_poly
+    assert "Pre-claim" in txt_poly and "2026-10-10" in txt_poly
+
+    # Buffer-only claim explicitly labels Approximate 30 m GPS buffer only in Section 3
+    pkg_buf = satellite._package_success(
+        [{"date": "2026-10-24", "ndvi": 0.42, "min_ndvi": 0.35, "max_ndvi": 0.50, "clear_frac": 1.0, "valid_pixel_count": 16, "total_pixel_count": 16}],
+        "Sentinel-2 L2A (Earth Search STAC)", "sentinel-2-l2a", "LIVE SATELLITE DATA", "PROCESSED_OK",
+        dt.date(2026, 10, 20), [], 13.4135, 74.7285, polygon=None,
+    )
+    claim_buf = {**claim_poly, "field_polygon": None, "field_area_ha": None, "gps": gps.check((13.4135, 74.7285)), "satellite": pkg_buf}
+    pdf_buf = pdf_report.build_claim_pdf(claim_buf, str(tmp_path))
+    with pymupdf.open(stream=pdf_buf, filetype="pdf") as doc:
+        txt_buf = "\n".join(pg.get_text("text") for pg in doc)
+    assert "Approximate 30 m GPS buffer only" in txt_buf and "Post-claim" in txt_buf
+
+    # Verify HTML report and officer dashboard render timing badge cleanly
+    old_db, old_up = A.DB, A.UP
+    A.DB = str(tmp_path / "claims.json")
+    A.UP = str(tmp_path)
+    (tmp_path / "claims.json").write_text(json.dumps([claim_poly]), encoding="utf-8")
+    try:
+        cl = A.app.test_client()
+        with cl.session_transaction() as sess:
+            sess["role"] = "officer"
+            sess["officer_user"] = "officer"
+        rep_html = cl.get("/claim/CLM_B3A").data.decode("utf-8")
+        dash_html = cl.get("/dashboard").data.decode("utf-8")
+        assert "Pre-claim" in rep_html and "2026-10-10" in rep_html
+        assert "Pre-claim" in dash_html and "2026-10-10" in dash_html
+    finally:
+        A.DB, A.UP = old_db, old_up
+
+
+def test_batch3a_trend_excludes_low_pixel_observations():
+    """Fix 3: Multi-date observations failing minimum valid pixel count must not silently influence trend conclusions."""
+    # Case 1: All dates clear_frac=1.0 (VALID) yet only 4 valid pixels (<9) -> INSUFFICIENT_DATA, excluded count = 4
+    low_all = [
+        {"date": "2026-09-01", "ndvi": 0.72, "clear_frac": 1.0, "valid_pixel_count": 4, "total_pixel_count": 4},
+        {"date": "2026-09-10", "ndvi": 0.74, "clear_frac": 1.0, "valid_pixel_count": 4, "total_pixel_count": 4},
+        {"date": "2026-09-20", "ndvi": 0.25, "clear_frac": 1.0, "valid_pixel_count": 4, "total_pixel_count": 4},
+        {"date": "2026-09-28", "ndvi": 0.22, "clear_frac": 1.0, "valid_pixel_count": 4, "total_pixel_count": 4},
+    ]
+    tr_all = trend.analyse_trend(low_all, "2026-09-15")
+    assert tr_all["status"] == "INSUFFICIENT_DATA"
+    assert tr_all["n_before"] == 0 and tr_all["n_after"] == 0
+    assert tr_all["excluded_low_pixel_count"] == 4
+    assert "fewer than 9" in tr_all["reason"]
+
+    # Case 2: Mixed multi-date series: healthy post-claim dates have >=9 px, noisy low dips have only 3 px (<9) -> excluded!
+    mixed = [
+        {"date": "2026-09-01", "ndvi": 0.70, "clear_frac": 1.0, "valid_pixel_count": 14},
+        {"date": "2026-09-10", "ndvi": 0.72, "clear_frac": 0.90, "valid_pixel_count": 12},
+        {"date": "2026-09-18", "ndvi": 0.15, "clear_frac": 0.40, "valid_pixel_count": 3},
+        {"date": "2026-09-24", "ndvi": 0.14, "clear_frac": 0.45, "valid_pixel_count": 5},
+        {"date": "2026-09-28", "ndvi": 0.69, "clear_frac": 0.95, "valid_pixel_count": 15},
+    ]
+    tr_mix = trend.analyse_trend(mixed, "2026-09-15")
+    assert tr_mix["status"] == "OK"
+    assert tr_mix["excluded_low_pixel_count"] == 2
+    assert tr_mix["significant_drop"] is False and tr_mix["persistent_drop"] is False
+
+
+def test_batch3a_stac_utm_reprojection_to_4326_and_error_diagnostics(tmp_path):
+    """Fix 4: UTM Sentinel-2 rasters reproject cleanly to EPSG:4326 for Leaflet vis_bounds, and vis errors are recorded safely."""
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+    from rasterio.warp import transform_bounds
+    import urllib.request
+
+    # Build synthetic UTM Zone 43N (EPSG:32643) 10m bands around (13.4135, 74.7285)
+    lon_c, lat_c = 74.7285, 13.4135
+    l_utm, b_utm, r_utm, t_utm = transform_bounds("EPSG:4326", "EPSG:32643", lon_c - 0.005, lat_c - 0.005, lon_c + 0.005, lat_c + 0.005)
+    tf_utm = from_origin(l_utm, t_utm, 10.0, 10.0)
+    w = max(80, int((r_utm - l_utm) / 10.0))
+    h = max(80, int((t_utm - b_utm) / 10.0))
+
+    def write_utm(name, val):
+        p = str(tmp_path / f"{name}.tif")
+        with rasterio.open(p, "w", driver="GTiff", height=h, width=w, count=1, dtype="uint16", crs="EPSG:32643", transform=tf_utm, nodata=0) as dst:
+            dst.write(np.full((1, h, w), val, dtype="uint16"))
+        return p
+
+    red_p = write_utm("red", 800)
+    nir_p = write_utm("nir", 3600)
+    grn_p = write_utm("green", 900)
+    blu_p = write_utm("blue", 500)
+    scl_p = write_utm("scl", 4)
+
+    poly = [[13.4140, 74.7280], [13.4140, 74.7290], [13.4130, 74.7290], [13.4130, 74.7280]]
+    feat_resp = {
+        "features": [{
+            "id": "S2A_UTM_TEST",
+            "collection": "sentinel-2-l2a",
+            "properties": {"datetime": "2026-10-20T05:00:00Z", "eo:cloud_cover": 2.0},
+            "assets": {
+                "red": {"href": red_p},
+                "nir": {"href": nir_p},
+                "green": {"href": grn_p},
+                "blue": {"href": blu_p},
+                "scl": {"href": scl_p},
+            },
+        }]
+    }
+
+    orig_urlopen = urllib.request.urlopen
+    class FakeResp:
+        def read(self):
+            return json.dumps(feat_resp).encode("utf-8")
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    urllib.request.urlopen = lambda req, timeout=30: FakeResp()
+    try:
+        nd_out = str(tmp_path / "out_ndvi.png")
+        rgb_out = str(tmp_path / "out_rgb.png")
+        errs = []
+        series, src, coll, vis_b = satellite._stac(
+            dt.date(2026, 10, 20), lat_c, lon_c, polygon=poly, ndvi_map_path=nd_out, rgb_map_path=rgb_out, errors_out=errs
+        )
+        assert len(series) == 1 and errs == []
+        assert series[0]["valid_pixel_count"] >= 9
+        assert 0.55 < series[0]["ndvi"] < 0.70  # (3600-800)/(3600+800) = 0.636
+        assert os.path.exists(nd_out) and os.path.exists(rgb_out)
+
+        # Force visualization failure (missing green/blue href while NDVI works) and ensure diagnostic captured safely
+        feat_resp["features"][0]["assets"]["green"]["href"] = str(tmp_path / "missing_green.tif")
+        errs_vis = []
+        series2, _, _, _ = satellite._stac(
+            dt.date(2026, 10, 20), lat_c, lon_c, polygon=poly, ndvi_map_path=None, rgb_map_path=str(tmp_path / "bad_rgb.png"), errors_out=errs_vis
+        )
+        assert len(series2) == 1
+        assert any("visualization (" in e for e in errs_vis)
+    finally:
+        urllib.request.urlopen = orig_urlopen
+
+
+def test_batch3a_fusion_offline_csv_vs_live_simulated_and_unavailable():
+    """Fix 5: Offline-test CSV, simulated, and unavailable satellite observations add 0 points; genuine live adds +15 only without drop."""
+    p = clean_photo()
+
+    # 1. Offline healthy CSV (no NDVI drop) via get_claim_satellite_evidence MUST add 0 points
+    csv_healthy = (
+        "date,ndvi,clear_frac\n"
+        "2026-09-01,0.70,0.95\n"
+        "2026-09-10,0.72,0.95\n"
+        "2026-09-20,0.71,0.95\n"
+        "2026-09-28,0.73,0.95\n"
+    )
+    sat_csv_ok = satellite.get_claim_satellite_evidence("2026-09-15", 13.4135, 74.7285, csv_text=csv_healthy)
+    assert sat_csv_ok["data_mode"] == "OFFLINE TEST DATA"
+    assert sat_csv_ok["trend"]["status"] == "OK" and sat_csv_ok["trend"]["significant_drop"] is False
+    f_csv_ok = fusion.fuse(p, G0, sat_csv_ok, "live")
+    assert f_csv_ok["score"] == 0 and any("offline test data" in n.lower() for n in f_csv_ok["notes"])
+
+    # 2. Offline drop CSV also adds 0 points
+    csv_drop = (
+        "date,ndvi,clear_frac\n"
+        "2026-09-01,0.72,0.95\n"
+        "2026-09-10,0.74,0.95\n"
+        "2026-09-20,0.35,0.95\n"
+        "2026-09-28,0.32,0.95\n"
+    )
+    sat_csv_drop = satellite.get_claim_satellite_evidence("2026-09-15", 13.4135, 74.7285, csv_text=csv_drop)
+    assert fusion.fuse(p, G0, sat_csv_drop, "live")["score"] == 0
+
+    # 3. Simulated & Unavailable add 0 points even if trend reports no drop
+    sim_no_drop = {"simulated": True, "data_mode": "OFFLINE TEST DATA", "trend": {"status": "SIMULATED", "significant_drop": False}}
+    assert fusion.fuse(p, G0, sim_no_drop, "live")["score"] == 0
+    unavail = {"unavailable": True, "simulated": False, "data_mode": "UNAVAILABLE DATA", "processing_status": "UNAVAILABLE", "trend": {"status": "UNAVAILABLE"}}
+    assert fusion.fuse(p, G0, unavail, "live")["score"] == 0
+
+    # 4. Genuine LIVE satellite WITHOUT NDVI drop & adequate pixels -> +15 points
+    live_healthy = satellite._package_success(
+        [
+            {"date": "2026-09-01", "ndvi": 0.70, "min_ndvi": 0.65, "max_ndvi": 0.75, "clear_frac": 0.95, "valid_pixel_count": 16, "total_pixel_count": 16},
+            {"date": "2026-09-10", "ndvi": 0.72, "min_ndvi": 0.67, "max_ndvi": 0.76, "clear_frac": 0.95, "valid_pixel_count": 16, "total_pixel_count": 16},
+            {"date": "2026-09-20", "ndvi": 0.71, "min_ndvi": 0.66, "max_ndvi": 0.75, "clear_frac": 0.95, "valid_pixel_count": 16, "total_pixel_count": 16},
+        ],
+        "Sentinel-2 L2A (Earth Search STAC)", "sentinel-2-l2a", "LIVE SATELLITE DATA", "PROCESSED_OK",
+        dt.date(2026, 9, 15), [], 13.4135, 74.7285,
+    )
+    f_live_ok = fusion.fuse(p, G0, live_healthy, "live")
+    assert f_live_ok["score"] == 15 and any(r["points"] == 15 for r in f_live_ok["reasons"])
+
+    # 5. Genuine LIVE satellite WITH persistent NDVI drop & adequate pixels -> 0 points
+    live_drop = satellite._package_success(
+        [
+            {"date": "2026-09-01", "ndvi": 0.72, "min_ndvi": 0.65, "max_ndvi": 0.78, "clear_frac": 0.95, "valid_pixel_count": 16, "total_pixel_count": 16},
+            {"date": "2026-09-10", "ndvi": 0.74, "min_ndvi": 0.68, "max_ndvi": 0.79, "clear_frac": 0.95, "valid_pixel_count": 16, "total_pixel_count": 16},
+            {"date": "2026-09-20", "ndvi": 0.36, "min_ndvi": 0.29, "max_ndvi": 0.42, "clear_frac": 0.95, "valid_pixel_count": 16, "total_pixel_count": 16},
+            {"date": "2026-09-28", "ndvi": 0.33, "min_ndvi": 0.27, "max_ndvi": 0.40, "clear_frac": 0.95, "valid_pixel_count": 16, "total_pixel_count": 16},
+        ],
+        "Sentinel-2 L2A (Earth Search STAC)", "sentinel-2-l2a", "LIVE SATELLITE DATA", "PROCESSED_OK",
+        dt.date(2026, 9, 15), [], 13.4135, 74.7285,
+    )
+    assert fusion.fuse(p, G0, live_drop, "live")["score"] == 0
+
+
 if __name__ == "__main__":
     import pathlib
     import tempfile

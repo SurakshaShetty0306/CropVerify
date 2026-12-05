@@ -326,6 +326,38 @@ def _save_rgb_from_tci(tci_arr, out_path):
     img.save(out_path)
 
 
+def _acquisition_timing(selected_date, claim_date):
+    """Classify selected satellite scene timing relative to claimed damage date."""
+    if not selected_date or not claim_date:
+        return {"timing": None, "offset_days": None, "note": None}
+    try:
+        sel_d = selected_date if isinstance(selected_date, dt.date) else dt.date.fromisoformat(str(selected_date)[:10])
+        dmg_d = claim_date if isinstance(claim_date, dt.date) else dt.date.fromisoformat(str(claim_date)[:10])
+    except ValueError:
+        return {"timing": None, "offset_days": None, "note": None}
+    delta = (sel_d - dmg_d).days
+    if delta < 0:
+        return {
+            "timing": "Pre-claim",
+            "offset_days": delta,
+            "note": f"Pre-claim ({abs(delta)} day(s) before claim date)",
+        }
+    if delta == 0:
+        return {
+            "timing": "Claim-date",
+            "offset_days": 0,
+            "note": "Claim-date (same day as claim date)",
+        }
+    return {
+        "timing": "Post-claim",
+        "offset_days": delta,
+        "note": f"Post-claim ({delta} day(s) after claim date)",
+    }
+
+
+describe_acquisition_timing = _acquisition_timing
+
+
 def _select_best_observation(series, claim_date):
     """Pick the highest-quality observation closest to claim_date (preferring within +/- 30 days)."""
     usable = [s for s in series if s.get("ndvi") is not None]
@@ -339,6 +371,75 @@ def _select_best_observation(series, claim_date):
         return (outside_30d, rank.get(s.get("status", quality(s["clear_frac"])), 2), days)
 
     return min(usable, key=_key)
+
+
+def _reproject_vis_to_4326(ds, vis_bounds, dst_shape=None, resampling=None, indexes=1):
+    """Reproject a bounded rasterio dataset window cleanly into an EPSG:4326 north-up grid."""
+    import numpy as np
+    from rasterio.enums import Resampling
+    from rasterio.transform import from_bounds
+    from rasterio.warp import reproject, transform_bounds
+    from rasterio.windows import Window, from_bounds as win_from_bounds
+
+    if resampling is None:
+        resampling = Resampling.nearest
+
+    min_lon, min_lat, max_lon, max_lat = vis_bounds
+    if dst_shape is None:
+        mid_lat = 0.5 * (min_lat + max_lat)
+        dlon = 10.0 / max(1e-6, 111320.0 * math.cos(math.radians(mid_lat)))
+        dlat = 10.0 / 111320.0
+        dst_w = max(8, min(512, int(round((max_lon - min_lon) / dlon))))
+        dst_h = max(8, min(512, int(round((max_lat - min_lat) / dlat))))
+    else:
+        dst_h, dst_w = int(dst_shape[0]), int(dst_shape[1])
+
+    dst_tf = from_bounds(min_lon, min_lat, max_lon, max_lat, dst_w, dst_h)
+
+    left, bottom, right, top = transform_bounds("EPSG:4326", ds.crs, *vis_bounds)
+    src_win = win_from_bounds(left, bottom, right, top, ds.transform).round_offsets().round_lengths()
+    # Pad source window by 2 pixels inside raster bounds so edge rotation/reprojection stays populated
+    padded = Window(
+        src_win.col_off - 2,
+        src_win.row_off - 2,
+        src_win.width + 4,
+        src_win.height + 4,
+    ).intersection(Window(0, 0, ds.width, ds.height))
+    if padded.width < 1 or padded.height < 1:
+        raise ValueError("Visualization bounds fall outside Sentinel-2 tile extent")
+
+    src_arr = ds.read(indexes, window=padded)
+    src_tf = ds.window_transform(padded)
+    src_nodata = ds.nodata if ds.nodata is not None else 0
+
+    if isinstance(indexes, (list, tuple)):
+        out = np.zeros((len(indexes), dst_h, dst_w), dtype=src_arr.dtype)
+        for b in range(len(indexes)):
+            reproject(
+                source=src_arr[b],
+                destination=out[b],
+                src_transform=src_tf,
+                src_crs=ds.crs,
+                dst_transform=dst_tf,
+                dst_crs="EPSG:4326",
+                src_nodata=src_nodata,
+                dst_nodata=src_nodata,
+                resampling=resampling,
+            )
+    else:
+        out = np.zeros((dst_h, dst_w), dtype=src_arr.dtype)
+        reproject(
+            source=src_arr,
+            destination=out,
+            src_transform=src_tf,
+            src_crs=ds.crs,
+            dst_transform=dst_tf,
+            dst_crs="EPSG:4326",
+            src_nodata=src_nodata,
+            dst_nodata=src_nodata,
+            resampling=resampling,
+        )
+    return out, (dst_h, dst_w), dst_tf
 
 
 def _build_pixel_geometry_mask(ds, win, lat, lon, polygon=None):
@@ -373,7 +474,7 @@ def _build_pixel_geometry_mask(ds, win, lat, lon, polygon=None):
     return mask
 
 
-def _stac(date, lat, lon, polygon=None, ndvi_map_path=None, rgb_map_path=None):
+def _stac(date, lat, lon, polygon=None, ndvi_map_path=None, rgb_map_path=None, errors_out=None):
     import numpy as np
     import rasterio
     from rasterio.env import Env
@@ -532,43 +633,42 @@ def _stac(date, lat, lon, polygon=None, ndvi_map_path=None, rgb_map_path=None):
                     CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif,.tiff",
                 ):
                     with rasterio.open(a["red"]["href"]) as r_, rasterio.open(a["nir"]["href"]) as n_, rasterio.open(a["scl"]["href"]) as s_:
-                        w_vis = clipped_win(r_, vis_bounds)
-                        if w_vis.width >= 2 and w_vis.height >= 2:
-                            red_raw = r_.read(1, window=w_vis)
-                            nir_raw = n_.read(1, window=clipped_win(n_, vis_bounds), out_shape=red_raw.shape, resampling=Resampling.nearest)
-                            scl = s_.read(1, window=clipped_win(s_, vis_bounds), out_shape=red_raw.shape, resampling=Resampling.nearest)
-                            vis_calc = compute_valid_ndvi(
-                                red_raw,
-                                nir_raw,
-                                scl,
-                                red_asset=a.get("red"),
-                                nir_asset=a.get("nir"),
-                                properties=p,
-                                collection=coll,
+                        red_raw, vis_shape, _ = _reproject_vis_to_4326(r_, vis_bounds, resampling=Resampling.nearest, indexes=1)
+                        nir_raw, _, _ = _reproject_vis_to_4326(n_, vis_bounds, dst_shape=vis_shape, resampling=Resampling.nearest, indexes=1)
+                        scl, _, _ = _reproject_vis_to_4326(s_, vis_bounds, dst_shape=vis_shape, resampling=Resampling.nearest, indexes=1)
+                        vis_calc = compute_valid_ndvi(
+                            red_raw,
+                            nir_raw,
+                            scl,
+                            red_asset=a.get("red"),
+                            nir_asset=a.get("nir"),
+                            properties=p,
+                            collection=coll,
+                        )
+                        ok = vis_calc["ok_mask"]
+                        nd_grid = vis_calc["ndvi"]
+                        red = vis_calc["red"]
+                        if ndvi_map_path:
+                            _colorize_ndvi(
+                                nd_grid, ok, ndvi_map_path,
+                                bounds_lonlat=vis_bounds, lat=lat, lon=lon, polygon=polygon,
                             )
-                            ok = vis_calc["ok_mask"]
-                            nd_grid = vis_calc["ndvi"]
-                            red = vis_calc["red"]
-                            if ndvi_map_path:
-                                _colorize_ndvi(
-                                    nd_grid, ok, ndvi_map_path,
-                                    bounds_lonlat=vis_bounds, lat=lat, lon=lon, polygon=polygon,
-                                )
-                            if rgb_map_path:
-                                if "green" in a and "blue" in a:
-                                    with rasterio.open(a["green"]["href"]) as g_, rasterio.open(a["blue"]["href"]) as b_:
-                                        green_raw = g_.read(1, window=clipped_win(g_, vis_bounds), out_shape=red_raw.shape, resampling=Resampling.nearest)
-                                        blue_raw = b_.read(1, window=clipped_win(b_, vis_bounds), out_shape=red_raw.shape, resampling=Resampling.nearest)
-                                        green, _ = scale_stac_reflectance(green_raw, asset_meta=a.get("green"), properties=p, collection=coll)
-                                        blue, _ = scale_stac_reflectance(blue_raw, asset_meta=a.get("blue"), properties=p, collection=coll)
-                                        _save_rgb_from_bands(red, green, blue, rgb_map_path)
-                                elif "visual" in a:
-                                    with rasterio.open(a["visual"]["href"]) as v_:
-                                        wv = clipped_win(v_, vis_bounds)
-                                        if wv.width >= 2 and wv.height >= 2:
-                                            _save_rgb_from_tci(v_.read([1, 2, 3], window=wv), rgb_map_path)
-            except Exception:
-                pass
+                        if rgb_map_path:
+                            if "green" in a and "blue" in a:
+                                with rasterio.open(a["green"]["href"]) as g_, rasterio.open(a["blue"]["href"]) as b_:
+                                    green_raw, _, _ = _reproject_vis_to_4326(g_, vis_bounds, dst_shape=vis_shape, resampling=Resampling.nearest, indexes=1)
+                                    blue_raw, _, _ = _reproject_vis_to_4326(b_, vis_bounds, dst_shape=vis_shape, resampling=Resampling.nearest, indexes=1)
+                                    green, _ = scale_stac_reflectance(green_raw, asset_meta=a.get("green"), properties=p, collection=coll)
+                                    blue, _ = scale_stac_reflectance(blue_raw, asset_meta=a.get("blue"), properties=p, collection=coll)
+                                    _save_rgb_from_bands(red, green, blue, rgb_map_path)
+                            elif "visual" in a:
+                                with rasterio.open(a["visual"]["href"]) as v_:
+                                    tci_arr, _, _ = _reproject_vis_to_4326(v_, vis_bounds, dst_shape=vis_shape, resampling=Resampling.nearest, indexes=[1, 2, 3])
+                                    _save_rgb_from_tci(tci_arr, rgb_map_path)
+            except Exception as exc:
+                msg = f"visualization ({best.get('scene_id') or best.get('date')}): {type(exc).__name__}: {str(exc)[:140]}"
+                if errors_out is not None:
+                    errors_out.append(msg)
     for s in series:
         s.pop("_item", None)
     return series, "Sentinel-2 L2A (Earth Search STAC)", "sentinel-2-l2a", _leaflet_bounds(vis_bounds)
@@ -581,7 +681,7 @@ def _download_url(url, out_path):
             fh.write(resp.read())
 
 
-def _gee(date, lat, lon, polygon=None, ndvi_map_path=None, rgb_map_path=None):
+def _gee(date, lat, lon, polygon=None, ndvi_map_path=None, rgb_map_path=None, errors_out=None):
     import ee
     import numpy as np
 
@@ -672,8 +772,10 @@ def _gee(date, lat, lon, polygon=None, ndvi_map_path=None, rgb_map_path=None):
                             {"region": vis_geom, "dimensions": 240, "format": "png"}
                         )
                         _download_url(rgb_url, rgb_map_path)
-            except Exception:
-                pass
+            except Exception as exc:
+                msg = f"visualization ({best.get('_ee_id') or best.get('date')}): {type(exc).__name__}: {str(exc)[:140]}"
+                if errors_out is not None:
+                    errors_out.append(msg)
     for item in series:
         item.pop("_ee_id", None)
     return series, "Google Earth Engine (COPERNICUS/S2_SR_HARMONIZED)", "COPERNICUS/S2_SR_HARMONIZED", _leaflet_bounds(vis_bounds)
@@ -782,6 +884,17 @@ def _package_success(series, source, collection, data_mode, processing_status, c
         refl_pipeline = "stac_v2_boa_fixed"
 
     trend_res = analyse_trend(series, claim_date.isoformat(), crop_type=crop_type)
+    timing_info = _acquisition_timing(best["date"] if best else None, claim_date)
+    if best and timing_info["timing"] == "Pre-claim":
+        warnings.append(
+            f"Selected headline imagery ({best['date']}) is Pre-claim ({abs(timing_info['offset_days'])} day(s) before claimed damage date {claim_date.isoformat()}); "
+            "review post-claim dates in the time series to confirm vegetation change after the event."
+        )
+    excl_low_px = int(trend_res.get("excluded_low_pixel_count") or 0)
+    if excl_low_px > 0 and not low_spatial:
+        warnings.append(
+            f"{excl_low_px} observation(s) were excluded from temporal NDVI trend math due to fewer than {MIN_ADEQUATE_PIXELS} valid 10 m pixels."
+        )
     return {
         "source": source,
         "collection": collection,
@@ -794,6 +907,9 @@ def _package_success(series, source, collection, data_mode, processing_status, c
         "analysis_geometry": geom_info,
         "selected_scene_id": best.get("scene_id") if best else None,
         "selected_date": best["date"] if best else None,
+        "selected_date_timing": timing_info["timing"],
+        "selected_date_offset_days": timing_info["offset_days"],
+        "selected_date_timing_note": timing_info["note"],
         "selected_quality": best["status"] if best else "UNAVAILABLE",
         "selected_clear_frac": best.get("clear_frac") if best else None,
         "selected_valid_pixel_pct": round(best["clear_frac"] * 100, 1) if best and best.get("clear_frac") is not None else None,
@@ -802,12 +918,14 @@ def _package_success(series, source, collection, data_mode, processing_status, c
         "spatial_coverage": spatial_cov,
         "low_spatial_coverage": low_spatial,
         "min_adequate_pixels": MIN_ADEQUATE_PIXELS,
+        "trend_excluded_low_pixel_count": excl_low_px,
         "cloud_pct": best.get("cloud_pct") if best else None,
         "mean_ndvi": best.get("ndvi") if best else None,
         "min_ndvi": best.get("min_ndvi") if best else None,
         "max_ndvi": best.get("max_ndvi") if best else None,
         "ndvi_map_file": os.path.basename(ndvi_map_file) if ndvi_map_file and os.path.exists(ndvi_map_file) else None,
         "rgb_map_file": os.path.basename(rgb_map_file) if rgb_map_file and os.path.exists(rgb_map_file) else None,
+        "vis_crs": "EPSG:4326" if (ndvi_map_file or rgb_map_file or vis_bounds) else None,
         "vis_bounds": vis_bounds or _leaflet_bounds(_bounds_from_location(lat, lon, polygon, pad_m=240.0)),
         "series": series,
         "valid_observation_count": len(valid_vals),
@@ -907,7 +1025,7 @@ def get_claim_satellite_evidence(claim_date, lat, lon, polygon=None, csv_text=No
             continue
         try:
             series, source, collection, vis_bounds = fn(
-                claim_date, lat, lon, polygon=usable_polygon, ndvi_map_path=ndvi_map_path, rgb_map_path=rgb_map_path
+                claim_date, lat, lon, polygon=usable_polygon, ndvi_map_path=ndvi_map_path, rgb_map_path=rgb_map_path, errors_out=errors
             )
             if series:
                 return _package_success(

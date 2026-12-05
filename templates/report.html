@@ -43,7 +43,7 @@
           {% if sat.unavailable %}
             <div style="color:#8c1d1d;"><b>Status:</b> SATELLITE DATA UNAVAILABLE (0 pts added)</div>
           {% else %}
-            <div><b>Acquisition:</b> {{ sat.selected_date or '-' }} ({{ sat.selected_quality }})</div>
+            <div><b>Acquisition:</b> {{ sat.selected_date or '-' }}{% if sat_timing and sat_timing.get('timing') %} <span class="badge">{{ sat_timing.get('timing') }}</span>{% endif %} ({{ sat.selected_quality }})</div>
             <div><b>Mean NDVI:</b> {{ sat.mean_ndvi if sat.mean_ndvi is not none else '-' }} (min {{ sat.min_ndvi if sat.min_ndvi is not none else '-' }}, max {{ sat.max_ndvi if sat.max_ndvi is not none else '-' }})</div>
             <div><b>Trend:</b> {{ sat.trend.status }}{% if px_cnt is not none %} | <b>Pixels:</b> {{ px_cnt }}{% endif %}</div>
           {% endif %}
@@ -250,7 +250,7 @@
     </div>
     {% endif %}
     <div class="kpi-grid" style="margin-top:10px;">
-      <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('selected_date') or '-' }}</div><div class="lbl">Acquisition Date</div></div>
+      <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('selected_date') or '-' }}{% if sat_timing and sat_timing.get('timing') %} <span class="badge" style="font-size:0.72rem; vertical-align:middle;">{{ sat_timing.get('timing') }}</span>{% endif %}</div><div class="lbl">Acquisition Date{% if sat_timing and sat_timing.get('note') %} ({{ sat_timing.get('note') }}){% endif %}</div></div>
       <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('selected_quality') or '-' }}</div><div class="lbl">SCL Pixel Quality</div></div>
       <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ spatial_cov }}</div><div class="lbl">Spatial Coverage{% if px_cnt is not none %} ({{ px_cnt }} px){% endif %}</div></div>
       <div class="kpi"><div class="val" style="font-size:1.1rem;">{{ sat.get('cloud_pct') if sat.get('cloud_pct') is not none else '-' }}%</div><div class="lbl">Scene Cloud Cover</div></div>

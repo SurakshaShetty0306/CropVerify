@@ -821,8 +821,11 @@ def claim(cid):
     sat = c.get("satellite", {})
     valid_series = [
         s for s in sat.get("series", [])
-        if s.get("ndvi") is not None and s.get("status", "VALID") != "UNRELIABLE"
+        if s.get("ndvi") is not None
+        and s.get("status", "VALID") != "UNRELIABLE"
+        and (s.get("valid_pixel_count") is None or int(s.get("valid_pixel_count")) >= satellite.MIN_ADEQUATE_PIXELS)
     ]
+    sat_timing = satellite.describe_acquisition_timing(sat.get("selected_date"), c.get("damage_date"))
     reg_ela_exists = os.path.exists(os.path.join(UP, f"{cid}_reg_ela.png"))
     tamper_loc_exists = os.path.exists(os.path.join(UP, f"{cid}_tamper_loc.png"))
     geojson = build_claim_geojson(c)
@@ -833,6 +836,7 @@ def claim(cid):
         c=c,
         workflow_status=claim_workflow_status(c),
         valid_series=valid_series,
+        sat_timing=sat_timing,
         reg_ela_exists=reg_ela_exists,
         tamper_loc_exists=tamper_loc_exists,
         geojson=geojson,
@@ -912,7 +916,14 @@ def dashboard():
     all_rows = raw_rows if dev else [r for r in raw_rows if not _is_test_or_demo_claim(r)]
     hidden_test_count = len(raw_rows) - len(all_rows)
     order = {"High": 0, "Medium": 1, "Low": 2}
-    enriched = [{**r, "workflow_status": claim_workflow_status(r)} for r in all_rows]
+    enriched = [
+        {
+            **r,
+            "workflow_status": claim_workflow_status(r),
+            "sat_timing": satellite.describe_acquisition_timing((r.get("satellite") or {}).get("selected_date"), r.get("damage_date")),
+        }
+        for r in all_rows
+    ]
     all_sorted = sorted(enriched, key=lambda r: (order[r["result"]["level"]], -r["result"]["score"]))
 
     flt = request.args.get("filter", "All")

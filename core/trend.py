@@ -8,6 +8,7 @@ MIN_BASELINE = 2          # minimum usable images before the damage date
 MIN_CLEAR = 0.70          # VALID if >= 70% clear pixels
 MIN_PARTIAL = 0.30        # PARTIAL if >= 30%, else UNRELIABLE
 MIN_VEG_BASELINE = 0.05   # minimum positive NDVI baseline for meaningful percentage drop comparisons
+MIN_VALID_PIXELS = 9      # minimum clear 10m pixels (~0.09 ha) for an observation to enter trend math
 
 # Broad Indian seasonal crop harvest/senescence month windows (supporting context only, not conclusive)
 CROP_HARVEST_MONTHS = {
@@ -30,7 +31,7 @@ def _median(v):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
-def _is_usable_obs(s):
+def _passes_quality_check(s):
     nd = s.get("ndvi")
     cf = s.get("clear_frac")
     if nd is None or cf is None:
@@ -43,6 +44,22 @@ def _is_usable_obs(s):
     if not (math.isfinite(nd_f) and -1.0 <= nd_f <= 1.0 and math.isfinite(cf_f)):
         return False
     return quality(cf_f) != "UNRELIABLE"
+
+
+def _has_sufficient_pixels(s, min_valid_pixels=MIN_VALID_PIXELS):
+    """Verify sufficient valid 10 m pixel count when pixel telemetry is recorded."""
+    vpx = s.get("valid_pixel_count")
+    if vpx is None:
+        return True
+    try:
+        v_f = float(vpx)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(v_f) and int(v_f) >= int(min_valid_pixels)
+
+
+def _is_usable_obs(s, min_valid_pixels=MIN_VALID_PIXELS):
+    return _passes_quality_check(s) and _has_sufficient_pixels(s, min_valid_pixels=min_valid_pixels)
 
 
 def _seasonality_note(damage_date, crop_type=None):
@@ -62,9 +79,16 @@ def _seasonality_note(damage_date, crop_type=None):
     )
 
 
-def analyse_trend(series, damage_date, crop_type=None):
-    """series: [{'date','ndvi','clear_frac'}]. UNRELIABLE/invalid images are ignored (missing evidence)."""
-    use = sorted([s for s in series if _is_usable_obs(s)], key=lambda s: s["date"])
+def analyse_trend(series, damage_date, crop_type=None, min_valid_pixels=MIN_VALID_PIXELS):
+    """series: [{'date','ndvi','clear_frac'}]. UNRELIABLE/invalid or low-pixel observations are excluded."""
+    qual_ok = [s for s in series if _passes_quality_check(s)]
+    use = sorted([s for s in qual_ok if _has_sufficient_pixels(s, min_valid_pixels=min_valid_pixels)], key=lambda s: s["date"])
+    excluded_low_px = len(qual_ok) - len(use)
+    low_px_note = (
+        f" Excluded {excluded_low_px} observation(s) with fewer than {int(min_valid_pixels)} valid 10 m pixels from trend math."
+        if excluded_low_px
+        else ""
+    )
     before = [float(s["ndvi"]) for s in use if s["date"] < damage_date]
     after = [s for s in use if s["date"] >= damage_date]
     if len(before) < MIN_BASELINE or not after:
@@ -77,6 +101,7 @@ def analyse_trend(series, damage_date, crop_type=None):
             f"{len(before)} usable observation(s) before {damage_date} and {len(after)} on/after {damage_date}; "
             + "; ".join(parts)
             + "."
+            + low_px_note
         )
         return {
             "status": "INSUFFICIENT_DATA",
@@ -88,6 +113,8 @@ def analyse_trend(series, damage_date, crop_type=None):
             "worst_drop_pct": None,
             "n_before": len(before),
             "n_after": len(after),
+            "excluded_low_pixel_count": excluded_low_px,
+            "min_valid_pixels": int(min_valid_pixels),
             "seasonality_note": _seasonality_note(damage_date, crop_type),
             "reason": reason,
         }
@@ -105,10 +132,12 @@ def analyse_trend(series, damage_date, crop_type=None):
             "worst_drop_pct": 0.0,
             "n_before": len(before),
             "n_after": len(after),
+            "excluded_low_pixel_count": excluded_low_px,
+            "min_valid_pixels": int(min_valid_pixels),
             "seasonality_note": snote,
             "reason": (
                 f"Pre-claim median NDVI baseline ({round(base, 3)}) is at or below {MIN_VEG_BASELINE} "
-                "(non-vegetated/fallow baseline); relative percentage drop is not reliable."
+                f"(non-vegetated/fallow baseline); relative percentage drop is not reliable.{low_px_note}"
             ),
         }
 
@@ -147,9 +176,11 @@ def analyse_trend(series, damage_date, crop_type=None):
         "worst_drop_pct": round(worst * 100, 1),
         "n_before": len(before),
         "n_after": len(after),
+        "excluded_low_pixel_count": excluded_low_px,
+        "min_valid_pixels": int(min_valid_pixels),
         "seasonality_note": snote,
         "reason": (
             f"Computed from {len(before)} pre-claim observation(s) (median baseline {round(base, 3)}) "
-            f"and {len(after)} post-claim observation(s).{extra}"
+            f"and {len(after)} post-claim observation(s).{extra}{low_px_note}"
         ),
     }

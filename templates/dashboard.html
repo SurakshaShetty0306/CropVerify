@@ -64,8 +64,8 @@
       </td>
       <td><span class="pill {{ r.result.level }}">{{ r.result.review_priority or r.result.level|upper }} ({{ r.result.score }})</span></td>
       <td>
-        <span class="badge">{{ dmode }}</span><br>
-        <span class="muted">{% if sat.unavailable %}Unavailable{% else %}NDVI {{ sat.mean_ndvi if sat.mean_ndvi is not none else '-' }} | {{ sat.trend.status }}{% endif %}</span>
+        <span class="badge">{{ dmode }}</span>{% if r.sat_timing and r.sat_timing.get('timing') and not sat.unavailable %} <span class="badge">{{ r.sat_timing.get('timing') }}</span>{% endif %}<br>
+        <span class="muted">{% if sat.unavailable %}Unavailable{% else %}{{ sat.selected_date or '-' }} | NDVI {{ sat.mean_ndvi if sat.mean_ndvi is not none else '-' }} | {{ sat.trend.status }}{% endif %}</span>
       </td>
       <td>
         <span class="badge">{{ r.source|upper }}</span><br>

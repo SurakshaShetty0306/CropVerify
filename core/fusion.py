@@ -155,6 +155,12 @@ def fuse(photo, gps_res, sat, source="upload", damage_claimed=True, claim_id=Non
 
     t = sat.get("trend", {})
     data_mode = sat.get("data_mode") or ("UNAVAILABLE DATA" if sat.get("unavailable") else "LIVE SATELLITE DATA")
+    is_offline_test = (
+        data_mode == "OFFLINE TEST DATA"
+        or sat.get("processing_status") == "OFFLINE_TEST_CSV"
+        or sat.get("collection") == "offline-csv"
+        or sat.get("reflectance_pipeline") == "offline_csv"
+    )
     low_spatial = sat.get("low_spatial_coverage") or (
         sat.get("selected_valid_pixel_count") is not None and sat.get("selected_valid_pixel_count") < 9
     )
@@ -165,6 +171,8 @@ def fuse(photo, gps_res, sat, source="upload", damage_claimed=True, claim_id=Non
         or t.get("status") in ("UNAVAILABLE", "SIMULATED")
     ):
         notes.append("SATELLITE DATA UNAVAILABLE or unverified: treated as missing evidence (0 points added; not evidence of fraud); manual verification recommended.")
+    elif is_offline_test:
+        notes.append("OFFLINE TEST DATA (uploaded sample CSV): treated as non-live test evidence (0 points added; not scored as live satellite verification).")
     elif low_spatial:
         notes.append(
             f"Satellite spatial sample is too small ({sat.get('selected_valid_pixel_count')} valid 10 m pixel(s); minimum 9 recommended): "
