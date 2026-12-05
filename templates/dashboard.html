@@ -69,7 +69,7 @@
       </td>
       <td>
         <span class="badge">{{ r.source|upper }}</span><br>
-        <span class="muted">ELA {{ r.photo.ela_score }}{% if r.photo.exact_duplicate_of or r.photo.near_duplicate_of %} | Duplicate!{% endif %}</span>
+        <span class="muted">ELA {{ r.photo.ela_score }}{% if r.photo.exact_duplicate_of %} | Exact Duplicate{% elif r.photo.get('near_duplicate_is_mirrored') or (r.photo.near_duplicate_method and 'Mirrored' in r.photo.near_duplicate_method) %} | Mirrored Photo{% elif r.photo.near_duplicate_of %} | Similar Photo{% elif r.photo.get('weak_duplicate_matches') %} | Partial Hash Note{% endif %}</span>
       </td>
       <td>
         <span class="pill {{ st_cls }}">{{ st }}</span>

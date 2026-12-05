@@ -2,14 +2,17 @@
 import datetime as dt
 import hashlib
 import io
+import math
+import re
 import numpy as np
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 from . import cnn_detector
 
 AI_TAGS = (
     "midjourney", "dall-e", "dall·e", "stable diffusion", "firefly", "openai",
     "dreamstudio", "leonardo", "gemini", "imagen", "comfyui", "automatic1111", "flux", "ideogram",
-    "chatgpt", "gpt-4o", "c2pa", "trainedalgorithmicmedia", "digitalsourcetype",
+    "chatgpt", "gpt-4o", "trainedalgorithmicmedia", "compositewithtrainedalgorithmicmedia",
+    "compositewithalgorithmicmedia",
     "made with google ai", "bing image", "copilot", "craiyon", "nightcafe", "krea", "grok",
 )
 STOCK_TAGS = (
@@ -20,7 +23,7 @@ EDIT_TAGS = ("photoshop", "gimp", "lightroom", "snapseed", "canva", "pixlr", "pi
 AI_SIZES = {
     (512, 512), (768, 768), (1024, 1024), (1024, 1792), (1792, 1024),
     (1344, 768), (768, 1344), (1024, 1536), (1536, 1024), (1408, 768), (768, 1408),
-    (896, 1152), (1152, 896), (1200, 1200), (2048, 2048), (1280, 720), (720, 1280),
+    (896, 1152), (1152, 896), (1200, 1200), (2048, 2048),
 }
 
 
@@ -57,55 +60,228 @@ def hamming(a: int, b: int) -> int:
     return bin(a ^ b).count("1")
 
 
+def _safe_hash_int(val):
+    """Parse stored 64-bit decimal (or hex) hash safely; return None if missing or malformed."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        try:
+            return int(s, 16)
+        except ValueError:
+            return None
+
+
+def _classify_perceptual_pair(d_dist, p_dist, mirrored: bool = False):
+    """Classify a perceptual hash pair into strong match (primary/strict_fallback/mirrored) or informational single-hash match."""
+    if d_dist is not None and p_dist is not None:
+        min_d = min(d_dist, p_dist)
+        max_d = max(d_dist, p_dist)
+        if d_dist <= 6 and p_dist <= 8:
+            conf = "HIGH" if (d_dist <= 3 and p_dist <= 4) else "MODERATE"
+            return {
+                "strength": "STRONG",
+                "match_type": "MIRRORED" if mirrored else "PRIMARY",
+                "method": "Mirrored (dHash + pHash)" if mirrored else "dHash + pHash",
+                "confidence": conf,
+                "mirrored": bool(mirrored),
+                "best_distance": min_d,
+                "_sort_key": (1 if mirrored else 0, 0, d_dist + p_dist, max_d),
+            }
+        if min_d <= 2 and max_d <= 12:
+            return {
+                "strength": "STRONG",
+                "match_type": "MIRRORED_STRICT_FALLBACK" if mirrored else "STRICT_FALLBACK",
+                "method": "Mirrored (dHash + pHash, strict fallback)" if mirrored else "dHash + pHash (strict fallback)",
+                "confidence": "MODERATE",
+                "mirrored": bool(mirrored),
+                "best_distance": min_d,
+                "_sort_key": (1 if mirrored else 0, 1, d_dist + p_dist, max_d),
+            }
+        if not mirrored and (d_dist <= 6 or p_dist <= 8):
+            method = "dHash only" if d_dist <= 6 else "pHash only"
+            single_d = d_dist if d_dist <= 6 else p_dist
+            return {
+                "strength": "WEAK",
+                "match_type": "WEAK_SINGLE_HASH",
+                "method": method,
+                "confidence": "INFORMATIONAL",
+                "mirrored": False,
+                "best_distance": single_d,
+                "_sort_key": (2, 0, single_d, max_d),
+            }
+        return None
+
+    if not mirrored:
+        if d_dist is not None and d_dist <= 6:
+            return {
+                "strength": "WEAK",
+                "match_type": "WEAK_SINGLE_HASH",
+                "method": "dHash only (legacy missing pHash)",
+                "confidence": "INFORMATIONAL",
+                "mirrored": False,
+                "best_distance": d_dist,
+                "_sort_key": (2, 1, d_dist, d_dist),
+            }
+        if p_dist is not None and p_dist <= 8:
+            return {
+                "strength": "WEAK",
+                "match_type": "WEAK_SINGLE_HASH",
+                "method": "pHash only (legacy missing dHash)",
+                "confidence": "INFORMATIONAL",
+                "mirrored": False,
+                "best_distance": p_dist,
+                "_sort_key": (2, 1, p_dist, p_dist),
+            }
+    return None
+
+
+_EXIF_DT_RE = re.compile(
+    r"^\s*(\d{4})[:\-](\d{2})[:\-](\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?(?:\s*(Z|[+-]\d{2}:?\d{2}))?"
+)
+_TZ_OFF_RE = re.compile(r"^\s*([+-])(\d{2}):?(\d{2})\s*$")
+
+
+def _norm_exif_ref(ref) -> str:
+    if isinstance(ref, (bytes, bytearray)):
+        ref = ref.decode("utf-8", "ignore")
+    return str(ref or "").strip("\x00 \t\r\n").upper()
+
+
 def _dms(v, ref):
-    d = float(v[0]) + float(v[1]) / 60 + float(v[2]) / 3600
-    return -d if ref in ("S", "W") else d
+    if not isinstance(v, (list, tuple)) or len(v) < 3:
+        raise ValueError("Malformed DMS sequence")
+    deg = float(v[0])
+    mins = float(v[1])
+    secs = float(v[2])
+    if not (math.isfinite(deg) and math.isfinite(mins) and math.isfinite(secs)):
+        raise ValueError("Non-finite DMS component")
+    if mins < 0 or secs < 0 or mins >= 60 or secs >= 60:
+        raise ValueError("Out-of-range DMS minutes/seconds")
+    d = abs(deg) + mins / 60.0 + secs / 3600.0
+    if deg < 0:
+        d = -d
+    ref_norm = _norm_exif_ref(ref)
+    if ref_norm in ("S", "W"):
+        return -abs(d)
+    if ref_norm in ("N", "E", ""):
+        return d
+    raise ValueError(f"Unexpected GPS ref: {ref_norm!r}")
+
+
+def _extract_gps(gps_ifd):
+    if not gps_ifd:
+        return None, "ABSENT"
+    if 2 not in gps_ifd or 4 not in gps_ifd:
+        return None, "ABSENT"
+    try:
+        lat_ref = _norm_exif_ref(gps_ifd.get(1, "N"))
+        lon_ref = _norm_exif_ref(gps_ifd.get(3, "E"))
+        if lat_ref not in ("N", "S", "") or lon_ref not in ("E", "W", ""):
+            return None, "MALFORMED_GPS"
+        lat = _dms(gps_ifd[2], lat_ref or "N")
+        lon = _dms(gps_ifd[4], lon_ref or "E")
+    except Exception:
+        return None, "MALFORMED_GPS"
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return None, "MALFORMED_GPS"
+    if abs(lat) > 90.0 or abs(lon) > 180.0:
+        return None, "MALFORMED_GPS"
+    if lat == 0.0 and lon == 0.0:
+        return None, "NULL_ISLAND_GPS"
+    return (lat, lon), "OK"
 
 
 def exif_info(img: Image.Image):
     ex = img.getexif()
     extra_text = " ".join(str(ex.get(t) or "") for t in (270, 315, 33432)).strip()
     dt_str = str(ex.get(306) or "")
+    tz_offset = ""
     try:
         ex_ifd = ex.get_ifd(0x8769)
         if ex_ifd:
             orig_dt = str(ex_ifd.get(36867) or ex_ifd.get(36868) or "").strip()
             if orig_dt:
                 dt_str = orig_dt
+            tz_offset = str(ex_ifd.get(36881) or ex_ifd.get(36882) or ex_ifd.get(36880) or "").strip()
     except Exception:
         pass
+    gps_coords, gps_status = (None, "ABSENT")
+    try:
+        g = ex.get_ifd(0x8825)
+        gps_coords, gps_status = _extract_gps(g)
+    except Exception:
+        gps_coords, gps_status = (None, "MALFORMED_GPS")
     info = {
         "make": str(ex.get(271) or ""),
         "model": str(ex.get(272) or ""),
         "software": str(ex.get(305) or ""),
         "datetime": dt_str.strip(),
+        "tz_offset": tz_offset,
         "extra": extra_text,
-        "gps": None,
+        "gps": gps_coords,
+        "gps_status": gps_status,
         "has_exif": len(ex) > 0,
     }
-    try:
-        g = ex.get_ifd(0x8825)
-        if g and 2 in g and 4 in g:
-            info["gps"] = (_dms(g[2], g.get(1, "N")), _dms(g[4], g.get(3, "E")))
-    except Exception:
-        pass
     return info
 
 
-def _parse_exif_date(dt_str: str):
-    s = (dt_str or "").strip()
+def _parse_tz_offset(tz_str: str):
+    s = (tz_str or "").strip()
     if not s:
         return None
-    head = s[:10].replace(":", "-")
-    try:
-        return dt.date.fromisoformat(head)
-    except ValueError:
+    if s.upper() == "Z":
+        return dt.timezone.utc
+    m = _TZ_OFF_RE.match(s)
+    if not m:
         return None
+    sign = 1 if m.group(1) == "+" else -1
+    hh, mm = int(m.group(2)), int(m.group(3))
+    if hh > 14 or mm >= 60:
+        return None
+    return dt.timezone(sign * dt.timedelta(hours=hh, minutes=mm))
 
 
-def check_capture_date(exif_dt_str: str, damage_date=None, today=None):
+def _parse_exif_date(dt_str: str, tz_offset: str = ""):
+    s = (dt_str or "").strip()
+    if not s:
+        return None, "ABSENT"
+    m = _EXIF_DT_RE.match(s)
+    if not m:
+        return None, "MALFORMED"
+    try:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if m.group(4) is not None and m.group(5) is not None:
+            hh, mi = int(m.group(4)), int(m.group(5))
+            ss = int(m.group(6) or 0)
+            dt_naive = dt.datetime(y, mo, d, hh, mi, ss)
+            tz = _parse_tz_offset(m.group(7) or tz_offset)
+            if tz is not None:
+                return dt_naive.replace(tzinfo=tz).astimezone(dt.timezone.utc).date(), "OK"
+            return dt_naive.date(), "OK"
+        return dt.date(y, mo, d), "OK"
+    except ValueError:
+        return None, "MALFORMED"
+
+
+def check_capture_date(exif_dt_str: str, damage_date=None, today=None, tz_offset: str = ""):
     """Compare EXIF capture date against claimed damage date. Missing EXIF is never penalized."""
-    cap_date = _parse_exif_date(exif_dt_str)
+    cap_date, dt_status = _parse_exif_date(exif_dt_str, tz_offset=tz_offset)
+    if dt_status == "MALFORMED":
+        return {
+            "capture_date": None,
+            "damage_date": str(damage_date) if damage_date else None,
+            "days_from_damage": None,
+            "status": "MALFORMED_TIMESTAMP",
+            "flag": False,
+            "note": f"EXIF capture timestamp ({(exif_dt_str or '').strip()[:32]}) is present but malformed/unparseable; inspect manually.",
+        }
     if cap_date is None:
         return {
             "capture_date": None,
@@ -115,7 +291,7 @@ def check_capture_date(exif_dt_str: str, damage_date=None, today=None):
             "flag": False,
             "note": "No EXIF capture timestamp available (common in stripped/canvas images; not proof of fraud).",
         }
-    ref_today = today or dt.date.today()
+    ref_today = today or dt.datetime.now(dt.timezone.utc).date()
     if cap_date > ref_today + dt.timedelta(days=1):
         return {
             "capture_date": str(cap_date),
@@ -250,14 +426,18 @@ def render_regional_ela(ela_img: Image.Image, reg: dict) -> Image.Image:
     return canvas
 
 
-def provenance(img: Image.Image, info: dict, fmt: str):
-    """Hints only (not proof): AI tool names, stock/web names, odd file type, AI-typical sizes."""
-    blob = (
+def _metadata_blob(img: Image.Image, info: dict) -> str:
+    return (
         " ".join(str(v) for v in img.info.values())
         + " " + info["software"]
         + " " + info["make"]
         + " " + info.get("extra", "")
     ).lower()
+
+
+def provenance(img: Image.Image, info: dict, fmt: str):
+    """Hints only (not proof): AI tool names, stock/web names, odd file type, AI-typical sizes."""
+    blob = _metadata_blob(img, info)
     flags = []
     if any(t in blob for t in AI_TAGS):
         flags.append("ai_tool_name")
@@ -270,9 +450,16 @@ def provenance(img: Image.Image, info: dict, fmt: str):
     return flags
 
 
-def photo_verdict(flags, editing_sw, ela_flag, dup, near, info, fmt, date_chk=None, cnn_res=None):
+def photo_verdict(
+    flags, editing_sw, ela_flag, dup, near, info, fmt,
+    date_chk=None, cnn_res=None, source=None, metadata_status=None, near_mirrored=False,
+):
     """Human-readable photo origin summary (supporting indicator only, not conclusive proof)."""
-    if dup or near:
+    if dup:
+        return "Reused / duplicate photo (matches an earlier claim)"
+    if near:
+        if near_mirrored:
+            return "Mirrored / horizontally flipped similar photo (matches an earlier claim)"
         return "Reused / duplicate photo (matches an earlier claim)"
     if "ai_tool_name" in flags:
         return "AI-generator metadata indicator detected (requires manual verification)"
@@ -285,8 +472,12 @@ def photo_verdict(flags, editing_sw, ela_flag, dup, near, info, fmt, date_chk=No
     if editing_sw or ela_flag:
         return "Possible image-editing indicator detected (supporting indicator only)"
     cnn_note = "; supporting CNN screen flagged for manual review" if (cnn_res and cnn_res.get("flagged")) else ""
-    if info["make"] or info["datetime"]:
+    if info["make"] or (info["datetime"] and (not date_chk or date_chk.get("status") != "MALFORMED_TIMESTAMP")):
         return f"Camera EXIF present ({fmt or 'image'}); no AI or editing tags detected{cnn_note}"
+    if source == "live":
+        return f"Live browser camera capture (HTML5 canvas strips EXIF headers by default; not proof of manipulation){cnn_note}"
+    if metadata_status == "MALFORMED":
+        return f"Malformed EXIF metadata detected — inspect manually (not proof of manipulation){cnn_note}"
     return f"Missing camera EXIF metadata — flagged for manual review (not proof of manipulation){cnn_note}"
 
 
@@ -302,8 +493,24 @@ def _ela_interpretation(sc, ela_flag, reg_ela):
     return "No strong JPEG recompression anomaly detected."
 
 
-def analyse(data: bytes, known=(), damage_date=None, run_cnn=True, return_overlay: bool = False):
-    """known = list of {'id','sha','dhash','phash'} from earlier claims.
+def _apply_exif_orientation(img: Image.Image) -> Image.Image:
+    try:
+        transposed = ImageOps.exif_transpose(img)
+        return transposed if transposed is not None else img
+    except Exception:
+        return img
+
+
+def analyse(
+    data: bytes,
+    known=(),
+    damage_date=None,
+    run_cnn=True,
+    return_overlay: bool = False,
+    source: str | None = None,
+    farmer_id: str | None = None,
+):
+    """known = list of {'id','sha','dhash','phash', ...} from earlier claims.
 
     Returns (report dict, ELA image) by default, or (report dict, ELA image, tamper_overlay_img_or_None)
     when return_overlay=True.
@@ -312,54 +519,120 @@ def analyse(data: bytes, known=(), damage_date=None, run_cnn=True, return_overla
     img.load()
     fmt = img.format or ""
     info = exif_info(img)
-    date_chk = check_capture_date(info.get("datetime", ""), damage_date=damage_date)
-    sc, ela_img = ela(img)
-    reg_ela = regional_ela(img)
+    flags = provenance(img, info, fmt)
+    blob = _metadata_blob(img, info)
+    c2pa_digital_capture = (
+        ("digitalsourcetype" in blob)
+        and ("digitalcapture" in blob or "digital capture" in blob)
+        and ("trainedalgorithmicmedia" not in blob)
+    )
+    oriented_img = _apply_exif_orientation(img)
+
+    date_chk = check_capture_date(info.get("datetime", ""), damage_date=damage_date, tz_offset=info.get("tz_offset", ""))
+    sc, ela_img = ela(oriented_img)
+    reg_ela = regional_ela(oriented_img)
     sha = sha256(data)
-    dh = dhash(img)
-    ph = phash(img)
-    dup = next((k["id"] for k in known if k.get("sha") == sha), None)
+    dh = dhash(oriented_img)
+    ph = phash(oriented_img)
+    flipped_img = ImageOps.mirror(oriented_img)
+    dh_flip = dhash(flipped_img)
+    ph_flip = phash(flipped_img)
+    dup_entry = next((k for k in known if k.get("sha") == sha), None)
+    dup = dup_entry["id"] if dup_entry else None
+    dup_same_farmer = bool(
+        dup_entry and (dup_entry.get("same_farmer") or (farmer_id and dup_entry.get("farmer_id") == farmer_id))
+    )
+    dup_prior_status = dup_entry.get("workflow_status") if dup_entry else None
     near_matches = []
+    weak_matches = []
     for k in known:
         if k.get("sha") == sha:
             continue
-        d_dist = hamming(int(k["dhash"]), dh) if k.get("dhash") is not None else None
-        p_dist = hamming(int(k["phash"]), ph) if k.get("phash") is not None else None
-        d_hit = d_dist is not None and d_dist <= 6
-        p_hit = p_dist is not None and p_dist <= 8
-        if d_hit or p_hit:
-            methods = []
-            if d_hit:
-                methods.append("dHash")
-            if p_hit:
-                methods.append("pHash")
-            best_d = min(d_dist if d_hit else 99, p_dist if p_hit else 99)
-            conf = "HIGH" if ((d_hit and d_dist <= 3) or (p_hit and p_dist <= 4)) else "MODERATE"
+        k_dh = _safe_hash_int(k.get("dhash"))
+        k_ph = _safe_hash_int(k.get("phash"))
+        d_dist = hamming(k_dh, dh) if k_dh is not None else None
+        p_dist = hamming(k_ph, ph) if k_ph is not None else None
+        sf = bool(k.get("same_farmer") or (farmer_id and k.get("farmer_id") == farmer_id))
+
+        cls = _classify_perceptual_pair(d_dist, p_dist, mirrored=False)
+        if cls and cls["strength"] == "STRONG":
             near_matches.append({
                 "claim_id": k["id"],
-                "method": " + ".join(methods),
+                "method": cls["method"],
+                "match_type": cls["match_type"],
+                "mirrored": False,
                 "dhash_distance": d_dist,
                 "phash_distance": p_dist,
-                "best_distance": best_d,
-                "confidence": conf,
+                "best_distance": cls["best_distance"],
+                "confidence": cls["confidence"],
+                "same_farmer": sf,
+                "prior_status": k.get("workflow_status"),
+                "_sort_key": cls["_sort_key"],
             })
-    near_matches.sort(key=lambda m: (m["best_distance"], -(1 if "+" in m["method"] else 0)))
+            continue
+
+        d_flip_dist = hamming(k_dh, dh_flip) if k_dh is not None else None
+        p_flip_dist = hamming(k_ph, ph_flip) if k_ph is not None else None
+        m_cls = _classify_perceptual_pair(d_flip_dist, p_flip_dist, mirrored=True)
+        if m_cls and m_cls["strength"] == "STRONG":
+            near_matches.append({
+                "claim_id": k["id"],
+                "method": m_cls["method"],
+                "match_type": m_cls["match_type"],
+                "mirrored": True,
+                "dhash_distance": d_flip_dist,
+                "phash_distance": p_flip_dist,
+                "best_distance": m_cls["best_distance"],
+                "confidence": m_cls["confidence"],
+                "same_farmer": sf,
+                "prior_status": k.get("workflow_status"),
+                "_sort_key": m_cls["_sort_key"],
+            })
+            continue
+
+        if cls and cls["strength"] == "WEAK":
+            weak_matches.append({
+                "claim_id": k["id"],
+                "method": cls["method"],
+                "match_type": cls["match_type"],
+                "mirrored": False,
+                "dhash_distance": d_dist,
+                "phash_distance": p_dist,
+                "best_distance": cls["best_distance"],
+                "confidence": cls["confidence"],
+                "same_farmer": sf,
+                "prior_status": k.get("workflow_status"),
+                "_sort_key": cls["_sort_key"],
+            })
+
+    near_matches.sort(key=lambda m: m["_sort_key"])
+    weak_matches.sort(key=lambda m: m["_sort_key"])
+    for m in near_matches:
+        m.pop("_sort_key", None)
+    for m in weak_matches:
+        m.pop("_sort_key", None)
+
     top_near = near_matches[0] if near_matches else None
+    top_mirrored = next((m for m in near_matches if m.get("mirrored")), None)
     near = top_near["claim_id"] if top_near else None
     near_method = top_near["method"] if top_near else None
     near_conf = top_near["confidence"] if top_near else None
+    near_match_type = top_near["match_type"] if top_near else None
+    near_is_mirrored = bool(top_near and top_near.get("mirrored"))
+    near_same_farmer = top_near["same_farmer"] if top_near else False
+    near_prior_status = top_near.get("prior_status") if top_near else None
     near_dist = {"dhash": top_near["dhash_distance"], "phash": top_near["phash_distance"]} if top_near else None
 
-    flags = provenance(img, info, fmt)
     editing_sw = any(t in info["software"].lower() for t in EDIT_TAGS)
+    ai_tool_in_software = any(t in info["software"].lower() for t in AI_TAGS)
     ela_flag = sc > 0.25
     tamper_overlay = None
     if run_cnn:
-        cnn_res = cnn_detector.predict(img, return_mask=bool(return_overlay))
+        cnn_res = cnn_detector.predict(oriented_img, return_mask=bool(return_overlay))
         mask_arr = cnn_res.pop("mask_array", None)
         if return_overlay and mask_arr is not None:
             tamper_overlay = cnn_detector.render_tamper_overlay(
-                img, mask_arr, mask_thresh=float(cnn_res.get("mask_threshold") or 0.50)
+                oriented_img, mask_arr, mask_thresh=float(cnn_res.get("mask_threshold") or 0.50)
             )
     else:
         cnn_res = {
@@ -390,13 +663,30 @@ def analyse(data: bytes, known=(), damage_date=None, run_cnn=True, return_overla
         ),
     }
 
+    if info["gps_status"] == "MALFORMED_GPS" or date_chk.get("status") == "MALFORMED_TIMESTAMP":
+        metadata_status = "MALFORMED"
+    elif source == "live" and not info["has_exif"]:
+        metadata_status = "CANVAS_STRIPPED_LIVE"
+    elif not info["has_exif"]:
+        metadata_status = "ABSENT"
+    elif not info["make"] and not info["datetime"]:
+        metadata_status = "PARTIAL"
+    else:
+        metadata_status = "PRESENT"
+
+    missing_meta = not info["make"] and not info["datetime"]
+
     report = {
         "format": fmt,
-        "size": list(img.size),
+        "size": list(oriented_img.size),
         "exif": {**info, "gps": list(info["gps"]) if info["gps"] else None},
         "capture_date_check": date_chk,
         "editing_software": editing_sw,
-        "missing_metadata": not info["make"] and not info["datetime"],
+        "missing_metadata": missing_meta,
+        "metadata_status": metadata_status,
+        "c2pa_digital_capture": c2pa_digital_capture,
+        "editing_software_name": info["software"] if editing_sw else None,
+        "ai_tool_in_software": ai_tool_in_software,
         "ela_score": sc,
         "ela_flag": ela_flag,
         "ela_interpretation": _ela_interpretation(sc, ela_flag, reg_ela),
@@ -408,15 +698,27 @@ def analyse(data: bytes, known=(), damage_date=None, run_cnn=True, return_overla
         "phash": str(ph),
         "phash_hex": f"{ph:016x}",
         "exact_duplicate_of": dup,
+        "exact_duplicate_same_farmer": dup_same_farmer if dup else None,
+        "exact_duplicate_prior_status": dup_prior_status if dup else None,
         "near_duplicate_of": near,
         "near_duplicate_method": near_method,
+        "near_duplicate_match_type": near_match_type,
+        "near_duplicate_is_mirrored": near_is_mirrored,
+        "mirrored_duplicate_of": top_mirrored["claim_id"] if top_mirrored else None,
         "near_duplicate_distance": near_dist,
         "near_duplicate_confidence": near_conf,
+        "near_duplicate_same_farmer": near_same_farmer if near else None,
+        "near_duplicate_prior_status": near_prior_status if near else None,
         "near_duplicate_matches": near_matches[:5],
+        "weak_duplicate_matches": weak_matches[:5],
         "provenance_flags": flags,
         "cnn": cnn_res,
         "reverse_image_search": reverse_search,
-        "verdict": photo_verdict(flags, editing_sw, ela_flag, dup, near, info, fmt, date_chk=date_chk, cnn_res=cnn_res),
+        "verdict": photo_verdict(
+            flags, editing_sw, ela_flag, dup, near, info, fmt,
+            date_chk=date_chk, cnn_res=cnn_res, source=source,
+            metadata_status=metadata_status, near_mirrored=near_is_mirrored,
+        ),
     }
     if return_overlay:
         return report, ela_img, tamper_overlay

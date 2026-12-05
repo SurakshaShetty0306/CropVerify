@@ -4,7 +4,7 @@ import math
 import os
 import urllib.request
 from xml.sax.saxutils import escape
-from PIL import Image as PILImage, ImageDraw as PILImageDraw
+from PIL import Image as PILImage, ImageDraw as PILImageDraw, ImageOps as PILImageOps
 from reportlab.graphics.charts.lineplots import LinePlot
 from reportlab.graphics.shapes import Circle, Drawing, Line, Polygon, Rect, String
 from reportlab.graphics.widgets.markers import makeMarker
@@ -302,6 +302,25 @@ def _ndvi_trend_drawing(series: list, baseline) -> Drawing | None:
     return d
 
 
+def _oriented_rl_image(pth: str, width: float, height: float) -> RLImage:
+    """Return a ReportLab proportional image honoring EXIF orientation without modifying the source file."""
+    try:
+        with PILImage.open(pth) as im:
+            ex = im.getexif()
+            ori = ex.get(274) if ex else None
+            if ori not in (None, 1):
+                transposed = PILImageOps.exif_transpose(im)
+                if transposed is not None:
+                    out_im = transposed if transposed.mode in ("RGB", "L") else transposed.convert("RGB")
+                    buf = io.BytesIO()
+                    out_im.save(buf, format="PNG")
+                    buf.seek(0)
+                    return RLImage(buf, width=width, height=height, kind="proportional")
+    except Exception:
+        pass
+    return RLImage(pth, width=width, height=height, kind="proportional")
+
+
 def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     """Build a consolidated PDF verification report for a single claim and return raw PDF bytes."""
     buf = io.BytesIO()
@@ -338,9 +357,10 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
         + (f"Date {sat.get('selected_date')}{timing_tag}, Mean NDVI {sat.get('mean_ndvi')}, Trend {tr.get('status')}"
            if not sat.get("unavailable") else "SATELLITE DATA UNAVAILABLE (0 pts added)")
     )
+    near_tag = "mirrored" if (photo.get("near_duplicate_is_mirrored") or "mirrored" in str(photo.get("near_duplicate_method") or "").lower()) else "near"
     photo_brief = (
         f"{photo.get('verdict') or '-'}; Global ELA {photo.get('ela_score')}, "
-        f"Duplicates: exact={photo.get('exact_duplicate_of') or 'none'}, near={photo.get('near_duplicate_of') or 'none'}"
+        f"Duplicates: exact={photo.get('exact_duplicate_of') or 'none'}, {near_tag}={photo.get('near_duplicate_of') or 'none'}"
     )
     story.append(_kv_table([
         ["Claim ID", claim["id"]],
@@ -372,9 +392,24 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     dc = photo.get("capture_date_check") or {}
     cnn = photo.get("cnn") or {}
     dup_conf = f" [{photo['near_duplicate_confidence']}]" if photo.get("near_duplicate_confidence") else ""
+    near_lbl = "Mirrored Near" if (photo.get("near_duplicate_is_mirrored") or "mirrored" in str(photo.get("near_duplicate_method") or "").lower()) else "Near"
+    exact_sf = (
+        f" ({'same farmer' if photo.get('exact_duplicate_same_farmer') else 'cross-farmer'})"
+        if photo.get("exact_duplicate_of") and photo.get("exact_duplicate_same_farmer") is not None else ""
+    )
+    near_sf = (
+        f" ({'same farmer' if photo.get('near_duplicate_same_farmer') else 'cross-farmer'})"
+        if photo.get("near_duplicate_of") and photo.get("near_duplicate_same_farmer") is not None else ""
+    )
+    weak_list = photo.get("weak_duplicate_matches") or []
+    weak_txt = (
+        " | Weak single-hash note (0 pts): "
+        + ", ".join(f"{w.get('claim_id')} [{w.get('method')}]" for w in weak_list[:2] if w.get("claim_id"))
+        if weak_list else ""
+    )
     dup_line = (
-        f"Exact (SHA-256): {photo.get('exact_duplicate_of') or 'none'} | "
-        f"Near ({photo.get('near_duplicate_method') or 'pHash/dHash'}{dup_conf}): {photo.get('near_duplicate_of') or 'none'}"
+        f"Exact (SHA-256): {photo.get('exact_duplicate_of') or 'none'}{exact_sf} | "
+        f"{near_lbl} ({photo.get('near_duplicate_method') or 'pHash/dHash'}{dup_conf}): {photo.get('near_duplicate_of') or 'none'}{near_sf}{weak_txt}"
     )
     cnn_low_zero = _is_low_conf_zero_loc_cnn(cnn)
     if cnn.get("status") == "OK":
@@ -396,12 +431,16 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
         f"External: {rev.get('external_status', 'PENDING_EXTERNAL_AUTH')} | "
         f"Internal: {rev.get('internal_cross_claim_status', 'ACTIVE (SHA-256 + dHash + pHash)')}"
     )
+    meta_badge = f" | Metadata Status: {photo.get('metadata_status')}" if photo.get("metadata_status") else ""
     story.append(_kv_table([
         ["Photo Origin Assessment", photo.get("verdict") or "-"],
         ["Format & Dimensions", f"{photo.get('format') or '-'} {photo.get('size', [])} | Capture Mode: {claim.get('source') or '-'}"],
-        ["EXIF Metadata", f"Make/Model: {exif.get('make') or '-'} {exif.get('model') or ''} | Date: {exif.get('datetime') or '-'} | Software: {exif.get('software') or 'none'}"],
+        ["EXIF Metadata", f"Make/Model: {exif.get('make') or '-'} {exif.get('model') or ''} | Date: {exif.get('datetime') or '-'}{meta_badge}"],
         ["EXIF Date vs Damage Date", f"{dc.get('status', 'UNAVAILABLE')} — {dc.get('note') or '-'}" if dc else "-"],
-        ["ELA & 4x4 Regional ELA", f"Global ELA: {photo.get('ela_score')} (flagged: {photo.get('ela_flag')}) | Max Region Peak: {reg.get('max_region_score', '-')} | Flagged Regions: {', '.join(reg.get('flagged_regions', [])) or 'none'}"],
+        ["Editing Software", f"{exif.get('software') or 'none'} (flagged: {bool(photo.get('editing_software'))})"],
+        ["AI / Stock / Format Hints", ", ".join(photo.get("provenance_flags") or []) or "none"],
+        ["ELA & 4x4 Regional ELA", f"Global ELA: {photo.get('ela_score')} (flagged: {photo.get('ela_flag')}) | Max Region Peak: {reg.get('max_region_score', '-')} | Localized Anomaly: {reg.get('localized_anomaly', '-')} | Flagged Regions: {', '.join(reg.get('flagged_regions', [])) or 'none'}"],
+        ["ELA Interpretation", photo.get("ela_interpretation") or ("Elevated ELA" if photo.get("ela_flag") else "No strong ELA anomaly detected")],
         ["CNN Manipulation Screen", cnn_line],
         ["Duplicate Detection", dup_line],
         ["Reverse-Image Search", rev_line],
@@ -429,7 +468,7 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
         col_w = (174.0 / len(present_imgs)) * mm
         img_w = col_w - 4.0 * mm
         img_h = 34.0 * mm if len(present_imgs) >= 4 else 40.0 * mm
-        img_cells = [RLImage(pth, width=img_w, height=img_h, kind="proportional") for pth, _ in present_imgs]
+        img_cells = [_oriented_rl_image(pth, width=img_w, height=img_h) for pth, _ in present_imgs]
         cap_cells = [Paragraph(cap, body) for _, cap in present_imgs]
         story.append(Table([img_cells, cap_cells], colWidths=[col_w] * len(present_imgs)))
     story.append(Spacer(1, 8))

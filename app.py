@@ -8,13 +8,15 @@ import io
 import json
 import math
 import os
+import posixpath
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
 import uuid
-from flask import Flask, Response, abort, jsonify, redirect, render_template, request, session
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory, session
 from core import auth, forensics, fusion, gps, pdf_report, satellite, trend
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -22,18 +24,21 @@ UP = os.path.join(BASE, "static", "uploads")
 os.makedirs(UP, exist_ok=True)
 DB = os.path.join(BASE, "data", "claims.json")
 os.makedirs(os.path.dirname(DB), exist_ok=True)
+MAX_PHOTO_BYTES = 15 * 1024 * 1024
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("CROPVERIFY_SECRET_KEY") or "cropverify-local-dev-session-key"
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
+    MAX_CONTENT_LENGTH=16 * 1024 * 1024,
 )
 if os.environ.get("CROPVERIFY_REQUIRE_HTTPS") == "1" or "--https" in sys.argv:
     app.config["SESSION_COOKIE_SECURE"] = True
 ALLOW_UPLOAD = os.environ.get("CROPVERIFY_ALLOW_UPLOAD", "1") != "0" and "--no-upload" not in sys.argv
 DEV_MODE = os.environ.get("CROPVERIFY_DEV_MODE") == "1"
 _LAST_GEOCODE_TS = 0.0
+_CLAIMS_LOCK = threading.RLock()
 
 WORKFLOW_STATUSES = (
     "Submitted",
@@ -165,7 +170,68 @@ def _can_access_claim(claim_row):
     return False
 
 
-MAX_PHOTO_BYTES = 15 * 1024 * 1024
+_CLAIM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
+_ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_internal_next(raw_next, default_path: str) -> str:
+    """Allow only safe single-origin relative paths for login redirects."""
+    candidate = (raw_next or "").strip()
+    if not candidate or "\\" in candidate or any(ord(ch) < 32 for ch in candidate):
+        return default_path
+    if not candidate.startswith("/") or candidate.startswith("//"):
+        return default_path
+    parsed = urllib.parse.urlsplit(candidate)
+    if parsed.scheme or parsed.netloc:
+        return default_path
+    return candidate
+
+
+def _safe_csv_cell(val):
+    """Neutralize spreadsheet formula injection while preserving numbers and null cells."""
+    if val is None or isinstance(val, (int, float)):
+        return val
+    s = str(val)
+    if not s:
+        return s
+    stripped = s.lstrip(" ")
+    if s[0] in _CSV_FORMULA_PREFIXES or (stripped and stripped[0] in _CSV_FORMULA_PREFIXES):
+        return "'" + s
+    return s
+
+
+def _allowed_claim_assets(claim_row: dict) -> set[str]:
+    cid = claim_row.get("id") or ""
+    allowed = {
+        f"{cid}.jpg",
+        f"{cid}_ela.png",
+        f"{cid}_reg_ela.png",
+        f"{cid}_tamper_loc.png",
+        f"{cid}_ndvi.png",
+        f"{cid}_s2_rgb.png",
+    }
+    sat = claim_row.get("satellite") or {}
+    for key in ("ndvi_map_file", "rgb_map_file"):
+        fname = sat.get(key)
+        if isinstance(fname, str) and _ASSET_NAME_RE.fullmatch(fname) and ".." not in fname:
+            if fname.startswith(f"{cid}_") or fname.startswith(f"{cid}."):
+                allowed.add(fname)
+    return allowed
+
+
+@app.before_request
+def _block_direct_claim_uploads():
+    norm = posixpath.normpath(request.path.replace("\\", "/")).lower()
+    if norm == "/static/uploads" or norm.startswith("/static/uploads/"):
+        abort(403)
+
+
+@app.errorhandler(413)
+def handle_request_too_large(_err):
+    if request.is_json or request.path == "/submit" or request.path.startswith("/api/") or request.path.startswith("/fields"):
+        return jsonify(error="Request exceeds the 16 MB maximum upload limit."), 413
+    return "Request payload exceeds the allowed size limit (16 MB max).", 413
 
 
 def ll(a, b):
@@ -178,16 +244,21 @@ def ll(a, b):
     return None
 
 
-def rows_hashes(rows):
-    return [
-        {
+def rows_hashes(rows, farmer_id=None, include_demo=False):
+    out = []
+    for r in rows:
+        if not include_demo and _is_test_or_demo_claim(r):
+            continue
+        out.append({
             "id": r["id"],
             "sha": r["photo"]["sha256"],
             "dhash": r["photo"].get("dhash"),
             "phash": r["photo"].get("phash"),
-        }
-        for r in rows
-    ]
+            "farmer_id": r.get("farmer_id"),
+            "same_farmer": bool(farmer_id and r.get("farmer_id") == farmer_id),
+            "workflow_status": claim_workflow_status(r),
+        })
+    return out
 
 
 def _buffer_ring_lonlat(lat, lon, radius_m=30.0, steps=24):
@@ -267,9 +338,7 @@ def farmer_login():
             session.clear()
             session["role"] = "farmer"
             session["farmer_id"] = farmer["id"]
-            nxt = request.form.get("next") or request.args.get("next") or "/farmer/dashboard"
-            if not nxt.startswith("/"):
-                nxt = "/farmer/dashboard"
+            nxt = _safe_internal_next(request.form.get("next") or request.args.get("next"), "/farmer/dashboard")
             return redirect(nxt)
         err = "Invalid mobile number or password."
     return render_template("login.html", tab="login", error=err, otp_status=otp_status, mode=tab_mode)
@@ -348,9 +417,7 @@ def officer_login():
             session.clear()
             session["role"] = "officer"
             session["officer_user"] = username.strip()
-            nxt = request.form.get("next") or request.args.get("next") or "/dashboard"
-            if not nxt.startswith("/"):
-                nxt = "/dashboard"
+            nxt = _safe_internal_next(request.form.get("next") or request.args.get("next"), "/dashboard")
             return redirect(nxt)
         else:
             err = "Invalid officer credentials."
@@ -715,7 +782,7 @@ def submit():
     district = (request.form.get("district") or farmer.get("district") or "").strip()
     crop_type = (request.form.get("crop_type") or (reg_field.get("crop") if reg_field else "") or farmer.get("preferred_crop") or "Paddy").strip()
 
-    data = f.read()
+    data = f.read(MAX_PHOTO_BYTES + 1)
     if not data or len(data) > MAX_PHOTO_BYTES:
         return jsonify(error="Photograph file is empty or exceeds the 15 MB size limit."), 400
     raw_poly = reg_field.get("polygon") if reg_field else None
@@ -723,12 +790,20 @@ def submit():
     polygon = [list(pt) for pt in raw_poly] if poly_valid else None
     analysis_center = tuple(reg_field["center"]) if (reg_field and polygon) else field
     csv_text = request.form.get("csv_text")
-    known = rows_hashes(rows)
+    known = rows_hashes(rows, farmer_id=farmer["id"], include_demo=bool(csv_text and csv_text.strip()))
     ndvi_map_path = os.path.join(UP, f"{cid}_ndvi.png")
     rgb_map_path = os.path.join(UP, f"{cid}_s2_rgb.png")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        photo_fut = pool.submit(forensics.analyse, data, known, damage_date=str(damage), return_overlay=True)
+        photo_fut = pool.submit(
+            forensics.analyse,
+            data,
+            known,
+            damage_date=str(damage),
+            return_overlay=True,
+            source=source,
+            farmer_id=farmer["id"],
+        )
         sat_fut = pool.submit(
             satellite.prepare_satellite_evidence,
             damage,
@@ -746,7 +821,7 @@ def submit():
         sat = sat_fut.result()
 
     exif_gps = tuple(photo["exif"]["gps"]) if photo["exif"]["gps"] else None
-    gres = gps.check(analysis_center, phone, None if source == "live" else exif_gps, polygon=polygon)
+    gres = gps.check(analysis_center, phone, exif_gps, polygon=polygon)
     try:
         acc_val = float(request.form.get("phone_accuracy_m", ""))
         gres["phone_accuracy_m"] = round(acc_val, 1) if (math.isfinite(acc_val) and acc_val >= 0.0) else None
@@ -760,43 +835,48 @@ def submit():
 
     result = fusion.fuse(photo, gres, sat, source, True, claim_id=cid)
 
-    with open(os.path.join(UP, f"{cid}.jpg"), "wb") as out_img:
-        out_img.write(data)
-    ela_img.save(os.path.join(UP, f"{cid}_ela.png"))
-    reg_img = forensics.render_regional_ela(ela_img, photo["regional_ela"])
-    reg_img.save(os.path.join(UP, f"{cid}_reg_ela.png"))
-    if tamper_overlay is not None:
-        tamper_overlay.save(os.path.join(UP, f"{cid}_tamper_loc.png"))
+    with _CLAIMS_LOCK:
+        latest_rows = load()
+        if any(r["id"] == cid for r in latest_rows):
+            return jsonify(error=f"Claim ID '{cid}' already exists. Use a unique Claim ID."), 400
 
-    rows.append({
-        "id": cid,
-        "farmer_id": farmer["id"],
-        "farmer_phone": farmer["phone"],
-        "farmer_name": farmer_name,
-        "district": district,
-        "crop_type": crop_type,
-        "created": dt.datetime.now().isoformat(timespec="seconds"),
-        "damage_date": str(damage),
-        "cause": (request.form.get("cause") or "").strip(),
-        "field_id": reg_field["id"] if reg_field else None,
-        "field_name": reg_field["name"] if reg_field else None,
-        "field_polygon": polygon,
-        "field_area_ha": (reg_field.get("area_ha") or gps.polygon_area_ha(polygon)) if polygon else None,
-        "field_boundary_verified": bool(polygon),
-        "field": list(analysis_center),
-        "submitted_gps": list(field),
-        "phone": list(phone) if phone else None,
-        "phone_time": request.form.get("phone_time"),
-        "source": source,
-        "photo": photo,
-        "gps": gres,
-        "satellite": sat,
-        "result": result,
-        "decision": None,
-        "officer_remarks": "",
-        "decided_at": None,
-    })
-    save(rows)
+        with open(os.path.join(UP, f"{cid}.jpg"), "wb") as out_img:
+            out_img.write(data)
+        ela_img.save(os.path.join(UP, f"{cid}_ela.png"))
+        reg_img = forensics.render_regional_ela(ela_img, photo["regional_ela"])
+        reg_img.save(os.path.join(UP, f"{cid}_reg_ela.png"))
+        if tamper_overlay is not None:
+            tamper_overlay.save(os.path.join(UP, f"{cid}_tamper_loc.png"))
+
+        latest_rows.append({
+            "id": cid,
+            "farmer_id": farmer["id"],
+            "farmer_phone": farmer["phone"],
+            "farmer_name": farmer_name,
+            "district": district,
+            "crop_type": crop_type,
+            "created": dt.datetime.now().isoformat(timespec="seconds"),
+            "damage_date": str(damage),
+            "cause": (request.form.get("cause") or "").strip(),
+            "field_id": reg_field["id"] if reg_field else None,
+            "field_name": reg_field["name"] if reg_field else None,
+            "field_polygon": polygon,
+            "field_area_ha": (reg_field.get("area_ha") or gps.polygon_area_ha(polygon)) if polygon else None,
+            "field_boundary_verified": bool(polygon),
+            "field": list(analysis_center),
+            "submitted_gps": list(field),
+            "phone": list(phone) if phone else None,
+            "phone_time": request.form.get("phone_time"),
+            "source": source,
+            "photo": photo,
+            "gps": gres,
+            "satellite": sat,
+            "result": result,
+            "decision": None,
+            "officer_remarks": "",
+            "decided_at": None,
+        })
+        save(latest_rows)
     return jsonify(id=cid, url=f"/claim/{cid}")
 
 
@@ -872,6 +952,37 @@ def claim_geojson(cid):
     return jsonify(build_claim_geojson(c))
 
 
+@app.get("/claim/<cid>/asset/<asset_name>")
+def claim_asset(cid, asset_name):
+    if session.get("role") not in ("farmer", "officer"):
+        return jsonify(error="Authentication required"), 401
+    if not _CLAIM_ID_RE.fullmatch(cid or ""):
+        abort(404)
+    c = next((r for r in load() if r["id"] == cid), None) or abort(404)
+    if not _can_access_claim(c):
+        abort(403)
+    if (
+        not asset_name
+        or "/" in asset_name
+        or "\\" in asset_name
+        or ".." in asset_name
+        or not _ASSET_NAME_RE.fullmatch(asset_name)
+        or asset_name not in _allowed_claim_assets(c)
+    ):
+        abort(404)
+    base_dir = os.path.realpath(UP)
+    full_path = os.path.realpath(os.path.join(base_dir, asset_name))
+    try:
+        inside = os.path.commonpath([base_dir, full_path]) == base_dir
+    except ValueError:
+        inside = False
+    if not inside or not os.path.isfile(full_path):
+        abort(404)
+    resp = send_from_directory(base_dir, asset_name)
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
 # --- Officer Portal ---
 @app.post("/claim/<cid>/decide")
 @officer_required
@@ -880,31 +991,33 @@ def decide(cid):
     if decision_val not in DECISION_TO_STATUS:
         return redirect(f"/claim/{cid}?err={urllib.parse.quote('Invalid officer decision selection.')}"), 400
     remarks = (request.form.get("remarks") or "").strip()
-    rows = load()
-    c = next((r for r in rows if r["id"] == cid), None) or abort(404)
-    prev_status = claim_workflow_status(c)
-    new_status = DECISION_TO_STATUS[decision_val]
-    officer_id = session.get("officer_user") or "officer"
-    ts = dt.datetime.now().isoformat(timespec="seconds")
+    rows = None
+    with _CLAIMS_LOCK:
+        rows = load()
+        c = next((r for r in rows if r["id"] == cid), None) or abort(404)
+        prev_status = claim_workflow_status(c)
+        new_status = DECISION_TO_STATUS[decision_val]
+        officer_id = session.get("officer_user") or "officer"
+        ts = dt.datetime.now().isoformat(timespec="seconds")
 
-    history = list(c.get("decision_history") or [])
-    history.append({
-        "claim_id": cid,
-        "officer_id": officer_id,
-        "previous_status": prev_status,
-        "new_status": new_status,
-        "decision": decision_val,
-        "remarks": remarks,
-        "timestamp": ts,
-    })
+        history = list(c.get("decision_history") or [])
+        history.append({
+            "claim_id": cid,
+            "officer_id": officer_id,
+            "previous_status": prev_status,
+            "new_status": new_status,
+            "decision": decision_val,
+            "remarks": remarks,
+            "timestamp": ts,
+        })
 
-    c["status"] = new_status
-    c["decision"] = decision_val
-    c["officer_remarks"] = remarks
-    c["decided_at"] = ts
-    c["decided_by"] = officer_id
-    c["decision_history"] = history
-    save(rows)
+        c["status"] = new_status
+        c["decision"] = decision_val
+        c["officer_remarks"] = remarks
+        c["decided_at"] = ts
+        c["decided_by"] = officer_id
+        c["decision_history"] = history
+        save(rows)
     return redirect(f"/claim/{cid}?saved=1")
 
 
@@ -992,7 +1105,7 @@ def export_csv():
     ])
     for r in rows:
         sat = r.get("satellite", {})
-        w.writerow([
+        row_vals = [
             r["id"], r.get("farmer_name") or "", r.get("farmer_phone") or "", r.get("district") or "", r.get("crop_type") or "",
             r["created"], r.get("field_name") or "Submitted GPS", r["damage_date"],
             r["result"].get("review_priority", r["result"]["level"]), r["result"]["score"], r["source"],
@@ -1001,7 +1114,8 @@ def export_csv():
             sat.get("trend", {}).get("status"), claim_workflow_status(r),
             r.get("decision") or "Pending", r.get("officer_remarks") or "",
             r.get("decided_by") or "", r.get("decided_at") or "", len(r.get("decision_history") or []),
-        ])
+        ]
+        w.writerow([_safe_csv_cell(v) for v in row_vals])
     return Response(buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": "attachment; filename=cropverify_claims.csv"})
 

@@ -125,11 +125,12 @@ def test_duplicate_and_near_duplicate():
     resized = jpeg(im.resize((400, 300)))
     assert forensics.analyse(resized, known)[0]["near_duplicate_of"] == "old"
 
-    # Verify pHash matches independently even if dHash is omitted
+    # Legacy pHash-only record (missing dHash) is recorded as informational similarity, not a +35 near_duplicate
     known_phash_only = [{"id": "old_p", "sha": "0" * 64, "dhash": None, "phash": ra["phash"]}]
-    r_p = forensics.analyse(resized, known_phash_only)[0]
-    assert r_p["near_duplicate_of"] == "old_p"
-    assert "pHash" in (r_p["near_duplicate_method"] or "")
+    r_p = forensics.analyse(resized, known_phash_only, run_cnn=False)[0]
+    assert r_p["near_duplicate_of"] is None
+    assert r_p["weak_duplicate_matches"] and r_p["weak_duplicate_matches"][0]["claim_id"] == "old_p"
+    assert "pHash" in r_p["weak_duplicate_matches"][0]["method"]
 
     other = jpeg(Image.new("RGB", (640, 480), (200, 10, 10)))
     r = forensics.analyse(other, known)[0]
@@ -1568,6 +1569,661 @@ def test_batch3a_fusion_offline_csv_vs_live_simulated_and_unavailable():
         dt.date(2026, 9, 15), [], 13.4135, 74.7285,
     )
     assert fusion.fuse(p, G0, live_drop, "live")["score"] == 0
+
+
+def test_step_a_exif_dms_validation_timezone_and_malformed_timestamps():
+    from PIL.TiffImagePlugin import IFDRational
+
+    assert round(forensics._dms((13, 20, 0), b"S"), 6) == -13.333333
+    assert round(forensics._dms((74, 45, 0), "w"), 6) == -74.75
+
+    # Malformed GPS IFDs (ZeroDivisionError rationals, out-of-range lat, invalid ref, Null-Island)
+    coords_zero, st_zero = forensics._extract_gps({1: "N", 2: (IFDRational(13, 1), IFDRational(0, 0), IFDRational(0, 1)), 3: "E", 4: (74, 0, 0)})
+    assert coords_zero is None and st_zero == "MALFORMED_GPS"
+
+    coords_oob, st_oob = forensics._extract_gps({1: "N", 2: (95, 0, 0), 3: "E", 4: (74, 0, 0)})
+    assert coords_oob is None and st_oob == "MALFORMED_GPS"
+
+    coords_ref, st_ref = forensics._extract_gps({1: "Z", 2: (13, 0, 0), 3: "E", 4: (74, 0, 0)})
+    assert coords_ref is None and st_ref == "MALFORMED_GPS"
+
+    coords_ni, st_ni = forensics._extract_gps({1: "N", 2: (0, 0, 0), 3: "E", 4: (0, 0, 0)})
+    assert coords_ni is None and st_ni == "NULL_ISLAND_GPS"
+
+    # UTC offset conversion and malformed vs absent timestamps
+    dc_tz = forensics.check_capture_date("2026:10:21 01:00:00", damage_date="2026-10-20", today=dt.date(2026, 10, 21), tz_offset="+05:30")
+    assert dc_tz["capture_date"] == "2026-10-20" and dc_tz["status"] == "PLAUSIBLE" and dc_tz["flag"] is False
+
+    dc_bad = forensics.check_capture_date("0000:00:00 00:00:00", damage_date="2026-10-20")
+    assert dc_bad["status"] == "MALFORMED_TIMESTAMP" and dc_bad["flag"] is False
+
+    dc_abs = forensics.check_capture_date("", damage_date="2026-10-20")
+    assert dc_abs["status"] == "UNAVAILABLE" and dc_abs["flag"] is False
+
+
+def test_step_a_c2pa_digital_capture_and_exif_orientation():
+    # Authentic C2PA digitalCapture must NOT trigger ai_tool_name
+    ex_cam = Image.Exif()
+    ex_cam[271] = "Sony"
+    ex_cam[306] = "2026:10:20 10:00:00"
+    ex_cam[270] = "c2pa digitalSourceType=digitalCapture"
+    rep_cam, _ = forensics.analyse(jpeg(photo_img((320, 240)), exif=ex_cam), damage_date="2026-10-20", run_cnn=False)
+    assert "ai_tool_name" not in rep_cam["provenance_flags"]
+    assert rep_cam["c2pa_digital_capture"] is True
+
+    # Explicit generative C2PA trainedAlgorithmicMedia MUST still flag ai_tool_name
+    ex_ai = Image.Exif()
+    ex_ai[270] = "c2pa digitalSourceType=trainedAlgorithmicMedia"
+    rep_ai, _ = forensics.analyse(jpeg(photo_img((320, 240)), exif=ex_ai), run_cnn=False)
+    assert "ai_tool_name" in rep_ai["provenance_flags"]
+
+    # EXIF orientation tag 6 (rotate 270° to restore upright) aligns dHash/pHash and dimensions
+    upright = photo_img((240, 320))
+    rep_up, _ = forensics.analyse(jpeg(upright), run_cnn=False)
+    rotated_raw = upright.rotate(90, expand=True)  # 320x240 stored sideways
+    ex_ori = Image.Exif()
+    ex_ori[274] = 6
+    rep_rot, _ = forensics.analyse(jpeg(rotated_raw, exif=ex_ori), run_cnn=False)
+    assert rep_rot["size"] == [240, 320]
+    assert forensics.hamming(int(rep_up["dhash"]), int(rep_rot["dhash"])) <= 1
+    assert forensics.hamming(int(rep_up["phash"]), int(rep_rot["phash"])) <= 1
+
+
+def test_step_a_duplicate_pool_live_canvas_and_ui_pdf_consistency(tmp_path):
+    import pymupdf
+    import app as A
+
+    # 1. rows_hashes skips demo/offline-test claims for normal submissions and annotates same_farmer
+    demo_row = {
+        "id": "demo_01", "farmer_id": "f1", "status": "Submitted",
+        "photo": {"sha256": "d" * 64, "dhash": "1", "phash": "1"},
+        "satellite": {"data_mode": "OFFLINE TEST DATA", "simulated": False},
+    }
+    real_row = {
+        "id": "CLM-REAL-1", "farmer_id": "f1", "status": "Additional Evidence Required",
+        "photo": {"sha256": "r" * 64, "dhash": "2", "phash": "2"},
+        "satellite": {"data_mode": "LIVE SATELLITE DATA", "simulated": False},
+    }
+    filtered = A.rows_hashes([demo_row, real_row], farmer_id="f1", include_demo=False)
+    assert [x["id"] for x in filtered] == ["CLM-REAL-1"]
+    assert filtered[0]["same_farmer"] is True and filtered[0]["workflow_status"] == "Additional Evidence Required"
+
+    # 2. Live canvas capture (no EXIF) vs upload EXIF date mismatch warn banner, dashboard label, & PDF fields
+    old_db, old_up, old_allow, old_stac = A.DB, A.UP, A.ALLOW_UPLOAD, satellite._stac
+    A.DB = str(tmp_path / "claims.json")
+    A.UP = str(tmp_path)
+    A.ALLOW_UPLOAD = True
+    satellite._stac = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline test"))
+    try:
+        cl = A.app.test_client()
+        cl.post("/register", data={
+            "name": "StepA Farmer", "phone": "9811122233", "district": "Udupi",
+            "village": "Kaup", "preferred_crop": "Paddy", "password": "stepapass1",
+        })
+        im_live = photo_img((320, 240))
+        sub_live = cl.post("/submit", data={
+            "photo": (io.BytesIO(jpeg(im_live)), "canvas.jpg"),
+            "field_lat": "13.3405", "field_lon": "74.7415",
+            "damage_date": "2026-10-20", "source": "live",
+            "phone_lat": "13.3405", "phone_lon": "74.7415",
+            "claim_id": "CLM-STEPA-LIVE",
+        }, content_type="multipart/form-data").get_json()
+        live_html = cl.get(sub_live["url"]).data.decode("utf-8")
+        assert "CANVAS_STRIPPED_LIVE" in live_html
+        assert "HTML5 canvas strips EXIF headers by default" in live_html
+        # Live canvas photo without other flags uses non-alarmist info box (if CNN didn't flag)
+        stored_live = next(r for r in A.load() if r["id"] == "CLM-STEPA-LIVE")
+        if not (stored_live["photo"].get("cnn") or {}).get("flagged"):
+            assert '<div class="info">\n      <b>Photo Origin Assessment:</b>' in live_html
+
+        # Resubmit same file -> same-farmer annotation + dashboard "Exact Duplicate" label
+        sub_dup = cl.post("/submit", data={
+            "photo": (io.BytesIO(jpeg(im_live)), "dup.jpg"),
+            "field_lat": "13.3405", "field_lon": "74.7415",
+            "damage_date": "2026-10-20", "source": "upload",
+            "claim_id": "CLM-STEPA-DUP",
+        }, content_type="multipart/form-data").get_json()
+        dup_html = cl.get(sub_dup["url"]).data.decode("utf-8")
+        assert "(same farmer; prior: Submitted)" in dup_html
+        pdf_bytes = cl.get(sub_dup["url"] + "/pdf").data
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            pdf_txt = "\n".join(pg.get_text("text") for pg in doc)
+        assert "Editing Software" in pdf_txt and "AI / Stock / Format Hints" in pdf_txt and "ELA Interpretation" in pdf_txt
+        assert "same farmer" in pdf_txt
+
+        # Switch to officer view -> dashboard labels Exact Duplicate instead of "Duplicate!"
+        with cl.session_transaction() as sess:
+            sess["role"] = "officer"
+            sess["officer_user"] = "off_stepa"
+        dash_html = cl.get("/dashboard").data.decode("utf-8")
+        assert "Exact Duplicate" in dash_html and "| Duplicate!" not in dash_html
+    finally:
+        A.DB, A.UP, A.ALLOW_UPLOAD, satellite._stac = old_db, old_up, old_allow, old_stac
+
+
+def test_step_a_pdf_thumbnail_exif_orientation_preserves_upright_and_source(tmp_path):
+    import hashlib
+    import pymupdf
+    from core import pdf_report
+
+    # Distinct top-vs-bottom asymmetric portrait crop image (120w x 240h: bright green top, dark red bottom)
+    upright = Image.new("RGB", (120, 240), (30, 180, 60))
+    ImageDraw.Draw(upright).rectangle([0, 120, 120, 240], fill=(180, 30, 30))
+
+    raw_variants = {
+        "ori_none": (jpeg(upright), None),
+        "ori_1": (jpeg(upright, exif=(lambda e: (e.__setitem__(274, 1), e)[1])(Image.Exif())), 1),
+        "ori_6": (jpeg(upright.rotate(90, expand=True), exif=(lambda e: (e.__setitem__(274, 6), e)[1])(Image.Exif())), 6),
+        "ori_8": (jpeg(upright.rotate(270, expand=True), exif=(lambda e: (e.__setitem__(274, 8), e)[1])(Image.Exif())), 8),
+    }
+
+    for tag, (img_bytes, ori_val) in raw_variants.items():
+        cid = f"CLM-{tag.upper()}"
+        jpg_path = tmp_path / f"{cid}.jpg"
+        jpg_path.write_bytes(img_bytes)
+        src_sha_before = hashlib.sha256(jpg_path.read_bytes()).hexdigest()
+
+        rep, ela_im = forensics.analyse(img_bytes, run_cnn=False)
+        ela_im.save(tmp_path / f"{cid}_ela.png")
+
+        # Verify _oriented_rl_image produces upright 1:2 portrait aspect ratio (drawWidth < drawHeight)
+        rl_thumb = pdf_report._oriented_rl_image(str(jpg_path), width=100, height=100)
+        assert rl_thumb.imageWidth == 120 and rl_thumb.imageHeight == 240
+        assert round(rl_thumb.drawWidth, 2) == 50.0 and round(rl_thumb.drawHeight, 2) == 100.0
+
+        claim_obj = {
+            "id": cid,
+            "farmer_name": "Ori Tester",
+            "district": "Udupi",
+            "crop_type": "Paddy",
+            "damage_date": "2026-10-20",
+            "cause": "Flood",
+            "field": [13.3405, 74.7415],
+            "source": "upload",
+            "photo": rep,
+            "gps": gps.check((13.3405, 74.7415)),
+            "satellite": {"unavailable": True, "source": "Sentinel-2 L2A", "trend": {"status": "UNAVAILABLE"}},
+            "result": fusion.fuse(rep, gps.check((13.3405, 74.7415)), {"unavailable": True, "trend": {"status": "UNAVAILABLE"}}, "upload"),
+        }
+        pdf_bytes = pdf_report.build_claim_pdf(claim_obj, str(tmp_path))
+        assert pdf_bytes.startswith(b"%PDF-")
+
+        # Original uploaded JPEG file must be strictly untouched
+        assert hashlib.sha256(jpg_path.read_bytes()).hexdigest() == src_sha_before
+
+        # Inspect embedded PDF images: both crop photo and ELA heatmap must be portrait (w < h, 1:2 ratio)
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            img_dims = []
+            for page in doc:
+                for info in page.get_images(full=True):
+                    xref = info[0]
+                    pix = doc.extract_image(xref)
+                    img_dims.append((pix["width"], pix["height"]))
+            assert (120, 240) in img_dims or any(w * 2 == h for w, h in img_dims)
+            # No sideways 240x120 thumbnail embedded in PDF
+            assert not any(w > h and round(w / h, 1) == 2.0 for w, h in img_dims), f"Sideways image for {tag}: {img_dims}"
+
+
+def test_step_b_clean_stripped_png_and_720p_stay_low():
+    # 1280x720 and 720x1280 must not trigger ai_typical_size
+    for w, h in ((1280, 720), (720, 1280)):
+        b = io.BytesIO()
+        photo_img((w, h)).save(b, "PNG")
+        rep, _ = forensics.analyse(b.getvalue(), run_cnn=False)
+        assert "ai_typical_size" not in rep["provenance_flags"]
+        assert "non_camera_file_type" in rep["provenance_flags"]
+        f_res = fusion.fuse(rep, gps.check((13.34, 74.74)), {"unavailable": True, "trend": {"status": "UNAVAILABLE"}}, source="upload")
+        assert f_res["score"] == 20 and f_res["level"] == "Low" and f_res["fraud_assessment"] == "NOT_ASSESSED"
+
+    # Even a stripped 1024x1024 PNG without AI/stock tags stays LOW (<30) via correlated metadata de-duplication
+    b_sq = io.BytesIO()
+    photo_img((1024, 1024)).save(b_sq, "PNG")
+    rep_sq, _ = forensics.analyse(b_sq.getvalue(), run_cnn=False)
+    assert "ai_typical_size" in rep_sq["provenance_flags"]
+    f_sq = fusion.fuse(rep_sq, gps.check((13.34, 74.74)), {"unavailable": True, "trend": {"status": "UNAVAILABLE"}}, source="upload")
+    assert f_sq["score"] == 20 and f_sq["level"] == "Low"
+    assert any("Correlated metadata indicator" in n for n in f_sq["notes"])
+
+
+def test_step_b_duplicate_software_tag_dedup():
+    # Single Software string matching both AI_TAGS and EDIT_TAGS must not double-count (+40 only, not +65)
+    ex_both = Image.Exif()
+    ex_both[271] = "Camera"
+    ex_both[305] = "Adobe Photoshop Firefly"
+    ex_both[306] = "2026:10:20 10:00:00"
+    rep_both, _ = forensics.analyse(jpeg(photo_img((320, 240)), exif=ex_both), damage_date="2026-10-20", run_cnn=False)
+    assert rep_both["editing_software"] is True and "ai_tool_name" in rep_both["provenance_flags"]
+    assert rep_both["ai_tool_in_software"] is True
+    f_both = fusion.fuse(rep_both, G0, SAT_OK, source="live")
+    assert f_both["score"] == 40 and f_both["level"] == "Medium"
+    assert any("avoid double counting" in n for n in f_both["notes"])
+
+    # Direct fuse() call without explicit ai_tool_in_software also deduplicates via exif.software
+    f_direct = fusion.fuse(
+        {**clean_photo(), "provenance_flags": ["ai_tool_name"], "editing_software": True, "exif": {"software": "Adobe Photoshop Firefly"}},
+        G0, SAT_OK, source="live",
+    )
+    assert f_direct["score"] == 40 and f_direct["level"] == "Medium"
+
+    # Separate metadata fields (e.g. PNG Comment="Midjourney v6" + EXIF Software="Adobe Photoshop 25") remain independent
+    meta_sep = PngImagePlugin.PngInfo()
+    meta_sep.add_text("Comment", "Midjourney v6")
+    ex_sep = Image.Exif()
+    ex_sep[271] = "Cam"
+    ex_sep[305] = "Adobe Photoshop 25"
+    ex_sep[306] = "2026:10:20 10:00:00"
+    b_sep = io.BytesIO()
+    photo_img((640, 480)).save(b_sep, "PNG", pnginfo=meta_sep, exif=ex_sep)
+    rep_sep, _ = forensics.analyse(b_sep.getvalue(), damage_date="2026-10-20", run_cnn=False)
+    assert rep_sep["ai_tool_in_software"] is False
+    f_sep = fusion.fuse(rep_sep, G0, SAT_OK, source="live")
+    assert f_sep["score"] == 65 and f_sep["level"] == "High"
+
+
+def test_step_b_settings_wiring_affects_fuse():
+    orig_settings = dict(fusion.SETTINGS)
+    try:
+        fusion.SETTINGS["ela_flag"] = 22
+        fusion.SETTINGS["medium_threshold"] = 20
+        f_mut = fusion.fuse({**clean_photo(), "ela_flag": True}, G0, SAT_OK, source="live")
+        assert f_mut["score"] == 22 and f_mut["level"] == "Medium"
+    finally:
+        fusion.SETTINGS.clear()
+        fusion.SETTINGS.update(orig_settings)
+
+    f_override = fusion.fuse({**clean_photo(), "ela_flag": True}, G0, SAT_OK, source="live", settings={"ela_flag": 18, "medium_threshold": 15})
+    assert f_override["score"] == 18 and f_override["level"] == "Medium"
+
+
+def _asymmetric_crop_img(size=(640, 480), seed=0):
+    im = Image.new("RGB", size, (48, 130, 52))
+    d = ImageDraw.Draw(im)
+    # Left strip lush green, right corner dry brown damage + skewed landmark blocks so mirror differs strongly
+    d.rectangle([0, 0, size[0] // 3, size[1]], fill=(30, 175, 65))
+    d.rectangle([size[0] * 2 // 3, 20, size[0] - 10, size[1] // 2], fill=(175, 118, 45))
+    d.polygon([(40, size[1] - 30), (210, 40), (260, size[1] - 50)], fill=(210, 190, 70))
+    if seed:
+        d.ellipse([20 + seed * 15, 30, 120 + seed * 15, 140], fill=(220, 80, 40))
+    return im
+
+
+def test_step_c_perceptual_conjunction_fallback_and_single_hash_notes():
+    im = _asymmetric_crop_img()
+    raw = jpeg(im)
+    rep_base, _ = forensics.analyse(raw, run_cnn=False)
+    base_d = int(rep_base["dhash"])
+    base_p = int(rep_base["phash"])
+
+    # Flip low-order bits via XOR outside typical mirror space
+    def xor_bits(h, nbits, shift=0):
+        mask = ((1 << nbits) - 1) << shift
+        return str(h ^ mask)
+
+    # 1. Primary conjunction: dHash<=6 AND pHash<=8 (e.g. d=5, p=7) -> near_duplicate_of (+35)
+    k_primary = [{"id": "C_PRIM", "sha": "0" * 64, "dhash": xor_bits(base_d, 5), "phash": xor_bits(base_p, 7)}]
+    r_prim, _ = forensics.analyse(raw, known=k_primary, run_cnn=False)
+    assert r_prim["near_duplicate_of"] == "C_PRIM"
+    assert r_prim["near_duplicate_match_type"] == "PRIMARY"
+    assert fusion.fuse(r_prim, G0, SAT_OK, source="live")["score"] == 35
+
+    # 2. Strict fallback: min<=2 AND max<=12 (e.g. d=2, p=11 and d=11, p=1) -> near_duplicate_of (+35, MODERATE)
+    for cid, dd, pd in (("C_FB_D", 2, 11), ("C_FB_P", 11, 1)):
+        k_fb = [{"id": cid, "sha": "0" * 64, "dhash": xor_bits(base_d, dd), "phash": xor_bits(base_p, pd)}]
+        r_fb, _ = forensics.analyse(raw, known=k_fb, run_cnn=False)
+        assert r_fb["near_duplicate_of"] == cid
+        assert r_fb["near_duplicate_match_type"] == "STRICT_FALLBACK"
+        assert r_fb["near_duplicate_confidence"] == "MODERATE"
+        assert "strict fallback" in r_fb["near_duplicate_method"]
+        assert fusion.fuse(r_fb, G0, SAT_OK, source="live")["score"] == 35
+
+    # 3. Single-hash matches (dHash-only d=4, p=24 OR pHash-only d=26, p=3) must NOT receive +35
+    for cid, dd, pd, exp_tag in (
+        ("C_DH_ONLY", 4, 24, "dHash only"),
+        ("C_PH_ONLY", 26, 3, "pHash only"),
+        ("C_OUT_OF_FB", 4, 11, "dHash only"),  # min=4 > 2 -> fails strict fallback too
+    ):
+        k_single = [{"id": cid, "sha": "0" * 64, "dhash": xor_bits(base_d, dd), "phash": xor_bits(base_p, pd)}]
+        r_single, _ = forensics.analyse(raw, known=k_single, run_cnn=False)
+        assert r_single["near_duplicate_of"] is None
+        assert r_single["near_duplicate_confidence"] is None
+        assert r_single["weak_duplicate_matches"] and r_single["weak_duplicate_matches"][0]["claim_id"] == cid
+        assert r_single["weak_duplicate_matches"][0]["method"] == exp_tag
+        f_single = fusion.fuse(r_single, G0, SAT_OK, source="live")
+        assert f_single["score"] == 0 and f_single["level"] == "Low"
+        assert any("Informational single-hash similarity note (0 points added" in n and cid in n for n in f_single["notes"])
+
+
+def test_step_c_mirrored_image_and_exact_duplicate():
+    from PIL import ImageOps
+
+    im = _asymmetric_crop_img()
+    orig_bytes = jpeg(im)
+    rep_orig, _ = forensics.analyse(orig_bytes, run_cnn=False)
+    known_orig = [{"id": "CLM_ORIG", "sha": rep_orig["sha256"], "dhash": rep_orig["dhash"], "phash": rep_orig["phash"]}]
+
+    # Exact SHA-256 duplicate contract preserved (+50)
+    r_exact, _ = forensics.analyse(orig_bytes, known=known_orig, run_cnn=False)
+    assert r_exact["exact_duplicate_of"] == "CLM_ORIG"
+    assert r_exact["near_duplicate_of"] is None
+    assert fusion.fuse(r_exact, G0, SAT_OK, source="live")["score"] == 50
+
+    # Horizontally mirrored copy detected via flip check and clearly labeled mirrored (not exact duplicate)
+    flipped_bytes = jpeg(ImageOps.mirror(im))
+    r_flip, _ = forensics.analyse(flipped_bytes, known=known_orig, run_cnn=False)
+    assert r_flip["exact_duplicate_of"] is None
+    assert r_flip["near_duplicate_of"] == "CLM_ORIG"
+    assert r_flip["near_duplicate_is_mirrored"] is True
+    assert r_flip["mirrored_duplicate_of"] == "CLM_ORIG"
+    assert "Mirrored" in (r_flip["near_duplicate_method"] or "")
+    assert "Mirrored / horizontally flipped" in r_flip["verdict"]
+    f_flip = fusion.fuse(r_flip, G0, SAT_OK, source="live")
+    assert f_flip["score"] == 35 and f_flip["level"] == "Medium"
+    assert any("Mirrored / horizontally flipped" in reason["text"] for reason in f_flip["reasons"])
+
+
+def test_step_c_legacy_missing_hashes_and_ui_pdf_labels(tmp_path):
+    import pymupdf
+    import app as A
+
+    # Two distinct agricultural patterns must not become high-confidence duplicates
+    im_a = _asymmetric_crop_img(seed=1)
+    im_b = Image.new("RGB", (640, 480), (140, 90, 45))
+    d_b = ImageDraw.Draw(im_b)
+    for y in range(0, 480, 30):
+        d_b.line([(0, y), (640, 480 - y)], fill=(50, 110, 40), width=8)
+    raw_a = jpeg(im_a)
+    raw_b = jpeg(im_b)
+    rep_a, _ = forensics.analyse(raw_a, run_cnn=False)
+
+    # Legacy records: missing phash, missing dhash, both None, or malformed strings never crash
+    known_legacy = [
+        {"id": "LEG_NO_PHASH", "sha": "a" * 64, "dhash": rep_a["dhash"], "phash": None},
+        {"id": "LEG_NO_DHASH", "sha": "b" * 64, "dhash": None, "phash": rep_a["phash"]},
+        {"id": "LEG_NONE_BOTH", "sha": "c" * 64, "dhash": None, "phash": None},
+        {"id": "LEG_BAD", "sha": "d" * 64, "dhash": "not-a-hash", "phash": "???"},
+    ]
+    rep_leg, _ = forensics.analyse(raw_a, known=known_legacy, run_cnn=False)
+    assert rep_leg["near_duplicate_of"] is None
+    assert len(rep_leg["weak_duplicate_matches"]) == 2
+    assert fusion.fuse(rep_leg, G0, SAT_OK, source="live")["score"] == 0
+
+    rep_unrel, _ = forensics.analyse(raw_b, known=[{"id": "CLM_A", "sha": rep_a["sha256"], "dhash": rep_a["dhash"], "phash": rep_a["phash"]}], run_cnn=False)
+    assert rep_unrel["near_duplicate_of"] is None
+
+    # UI + PDF render mirrored, exact, near, and legacy claim dicts cleanly without altering stored scores
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    old_db, old_up = A.DB, A.UP
+    try:
+        A.DB = str(tmp_path / "claims.json")
+        A.UP = str(uploads)
+        ela_buf = io.BytesIO()
+        im_a.save(ela_buf, "PNG")
+        ela_bytes = ela_buf.getvalue()
+        (uploads / "CLM_MIR.jpg").write_bytes(raw_a)
+        (uploads / "CLM_MIR_ela.png").write_bytes(ela_bytes)
+        (uploads / "CLM_LEGACY_NEAR.jpg").write_bytes(raw_a)
+        (uploads / "CLM_LEGACY_NEAR_ela.png").write_bytes(ela_bytes)
+        claims_seed = [
+            {
+                "id": "CLM_MIR",
+                "farmer_name": "Ramesh",
+                "district": "Udupi",
+                "crop_type": "Paddy",
+                "damage_date": "2026-10-20",
+                "source": "upload",
+                "field": [13.34, 74.74],
+                "photo": {
+                    "verdict": "Mirrored / horizontally flipped similar photo (matches an earlier claim)",
+                    "ela_score": 0.02,
+                    "ela_flag": False,
+                    "size": [640, 480],
+                    "format": "JPEG",
+                    "exif": {"make": "Cam", "model": "X", "datetime": "2026:10:20 10:00:00", "software": ""},
+                    "sha256": "e" * 64,
+                    "dhash_hex": "0" * 16,
+                    "phash_hex": "0" * 16,
+                    "provenance_flags": [],
+                    "editing_software": False,
+                    "missing_metadata": False,
+                    "exact_duplicate_of": None,
+                    "near_duplicate_of": "CLM_ORIG",
+                    "near_duplicate_method": "Mirrored (dHash + pHash)",
+                    "near_duplicate_confidence": "HIGH",
+                    "near_duplicate_is_mirrored": True,
+                    "weak_duplicate_matches": [{"claim_id": "CLM_W1", "method": "pHash only", "dhash_distance": 24, "phash_distance": 3}],
+                },
+                "gps": {"phone_inside": True, "time_ok": True},
+                "satellite": {"unavailable": True, "trend": {"status": "UNAVAILABLE"}},
+                "result": {"score": 45, "level": "Medium", "review_priority": "MEDIUM", "reasons": [], "notes": [], "fraud_assessment": "NOT_ASSESSED", "disclaimer": "Decision support only."},
+            },
+            {
+                "id": "CLM_LEGACY_NEAR",
+                "farmer_name": "Suresh",
+                "district": "Udupi",
+                "crop_type": "Paddy",
+                "damage_date": "2026-10-20",
+                "source": "live",
+                "field": [13.34, 74.74],
+                "photo": {
+                    "verdict": "Reused / duplicate photo (matches an earlier claim)",
+                    "ela_score": 0.02,
+                    "ela_flag": False,
+                    "size": [640, 480],
+                    "format": "JPEG",
+                    "exif": {},
+                    "sha256": "f" * 64,
+                    "provenance_flags": [],
+                    "editing_software": False,
+                    "missing_metadata": False,
+                    "exact_duplicate_of": None,
+                    "near_duplicate_of": "CLM_OLD",
+                },
+                "gps": {"phone_inside": True, "time_ok": True},
+                "satellite": {"unavailable": True, "trend": {"status": "UNAVAILABLE"}},
+                "result": {"score": 35, "level": "Medium", "review_priority": "MEDIUM", "reasons": [], "notes": [], "fraud_assessment": "NOT_ASSESSED", "disclaimer": "Decision support only."},
+            },
+        ]
+        A.save(claims_seed)
+
+        cl = A.app.test_client()
+        with cl.session_transaction() as sess:
+            sess["role"] = "officer"
+            sess["officer_user"] = "off_stepc"
+        dash_html = cl.get("/dashboard").data.decode("utf-8")
+        assert "Mirrored Photo" in dash_html
+        assert "Similar Photo" in dash_html
+
+        rep_html = cl.get("/claim/CLM_MIR").data.decode("utf-8")
+        assert "Mirrored Near" in rep_html and "CLM_W1" in rep_html
+        leg_html = cl.get("/claim/CLM_LEGACY_NEAR").data.decode("utf-8")
+        assert "CLM_OLD" in leg_html
+
+        pdf_bytes = cl.get("/claim/CLM_MIR/pdf").data
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            pdf_txt = "\n".join(pg.get_text("text") for pg in doc)
+        assert pdf_bytes.startswith(b"%PDF") and "Mirrored Near" in pdf_txt and "CLM_W1" in pdf_txt
+        pdf_leg = cl.get("/claim/CLM_LEGACY_NEAR/pdf").data
+        assert pdf_leg.startswith(b"%PDF")
+    finally:
+        A.DB, A.UP = old_db, old_up
+
+
+def test_batch4a_claim_asset_auth_open_redirect_upload_cap_and_csv_escaping(tmp_path):
+    import csv as pycsv
+    import app as A
+    from core import auth
+
+    old_db, old_up, old_allow = A.DB, A.UP, A.ALLOW_UPLOAD
+    old_stac = satellite._stac
+    try:
+        A.DB = str(tmp_path / "claims.json")
+        up_dir = tmp_path / "uploads"
+        up_dir.mkdir()
+        A.UP = str(up_dir)
+        A.ALLOW_UPLOAD = True
+        satellite._stac = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline test"))
+
+        f1, err1 = auth.create_farmer(A._farmers_path(), "9888000011", "=CMD('evil')", "pass1234", district="+1+1")
+        f2, err2 = auth.create_farmer(A._farmers_path(), "9888000022", "Suresh", "pass1234", district="Udupi")
+        assert not err1 and not err2
+
+        img_a = jpeg(_asymmetric_crop_img(seed=2))
+        (up_dir / "CLM_F1.jpg").write_bytes(img_a)
+        ela_buf = io.BytesIO()
+        _asymmetric_crop_img(seed=2).save(ela_buf, "PNG")
+        (up_dir / "CLM_F1_ela.png").write_bytes(ela_buf.getvalue())
+        (up_dir / "CLM_F1_ndvi.png").write_bytes(ela_buf.getvalue())
+        (up_dir / "CLM_F2.jpg").write_bytes(img_a)
+
+        claims_seed = [
+            {
+                "id": "CLM_F1",
+                "farmer_id": f1["id"],
+                "farmer_name": "=CMD|'/C calc'!A0",
+                "farmer_phone": f1["phone"],
+                "district": "+1+1",
+                "crop_type": "Paddy",
+                "created": "2026-10-20T10:00:00",
+                "damage_date": "2026-10-20",
+                "field_name": "-2+3",
+                "source": "upload",
+                "field": [13.34, 74.74],
+                "photo": {
+                    "verdict": "Camera EXIF present",
+                    "ela_score": 0.02,
+                    "ela_flag": False,
+                    "size": [640, 480],
+                    "format": "JPEG",
+                    "exif": {},
+                    "sha256": "a" * 64,
+                    "provenance_flags": [],
+                    "editing_software": False,
+                    "missing_metadata": False,
+                    "exact_duplicate_of": None,
+                    "near_duplicate_of": None,
+                },
+                "gps": {"phone_inside": True, "time_ok": True, "phone_distance_m": 12.0},
+                "satellite": {"unavailable": False, "data_mode": "LIVE SATELLITE DATA", "mean_ndvi": -0.12, "ndvi_map_file": "CLM_F1_ndvi.png", "trend": {"status": "OK"}},
+                "result": {"score": 10, "level": "Low", "review_priority": "LOW", "reasons": [], "notes": [], "fraud_assessment": "NOT_ASSESSED", "disclaimer": "Decision support only."},
+                "decision": "Under Review",
+                "officer_remarks": "@SUM(1,1)",
+            },
+            {
+                "id": "CLM_F2",
+                "farmer_id": f2["id"],
+                "farmer_name": " \t=bad",
+                "farmer_phone": f2["phone"],
+                "district": "Udupi",
+                "crop_type": "Paddy",
+                "created": "2026-10-20T11:00:00",
+                "damage_date": "2026-10-20",
+                "field_name": "Plot B",
+                "source": "live",
+                "field": [13.35, 74.75],
+                "photo": {
+                    "verdict": "Camera EXIF present",
+                    "ela_score": 0.02,
+                    "ela_flag": False,
+                    "size": [640, 480],
+                    "format": "JPEG",
+                    "exif": {},
+                    "sha256": "b" * 64,
+                    "provenance_flags": [],
+                    "editing_software": False,
+                    "missing_metadata": False,
+                    "exact_duplicate_of": None,
+                    "near_duplicate_of": None,
+                },
+                "gps": {"phone_inside": True, "time_ok": True},
+                "satellite": {"unavailable": True, "trend": {"status": "UNAVAILABLE"}},
+                "result": {"score": 0, "level": "Low", "review_priority": "LOW", "reasons": [], "notes": [], "fraud_assessment": "NOT_ASSESSED", "disclaimer": "Decision support only."},
+            },
+        ]
+        A.save(claims_seed)
+
+        # 1. F-14.1: Direct /static/uploads/* blocked, /static/style.css preserved, /claim/<cid>/asset/* enforces ownership
+        anon = A.app.test_client()
+        assert anon.get("/static/style.css").status_code == 200
+        for blocked_up in (
+            "/static/uploads/52a89af8.jpg",
+            "/static//uploads/52a89af8.jpg",
+            "/static/UPLOADS/52a89af8.jpg",
+            "/static/Uploads/52a89af8.jpg",
+            "/static/UpLoAdS/52a89af8.jpg",
+            "/static/%75pLoAdS/52a89af8.jpg",
+            "/static/./Uploads/52a89af8.jpg",
+            "/static/css/../Uploads/52a89af8.jpg",
+        ):
+            assert anon.get(blocked_up).status_code == 403, f"Expected 403 for {blocked_up}"
+        assert anon.get("/claim/CLM_F1/asset/CLM_F1.jpg").status_code == 401
+
+        cl_f2 = A.app.test_client()
+        with cl_f2.session_transaction() as sess:
+            sess["role"] = "farmer"
+            sess["farmer_id"] = f2["id"]
+        assert cl_f2.get("/claim/CLM_F1/asset/CLM_F1.jpg").status_code == 403
+        assert cl_f2.get("/claim/CLM_F2/asset/CLM_F1.jpg").status_code == 404
+        assert cl_f2.get("/claim/CLM_F2/asset/..%2Fclaims.json").status_code == 404
+        assert cl_f2.get("/claim/CLM_F2/asset/CLM_F2.jpg").status_code == 200
+
+        cl_f1 = A.app.test_client()
+        with cl_f1.session_transaction() as sess:
+            sess["role"] = "farmer"
+            sess["farmer_id"] = f1["id"]
+        asset_resp = cl_f1.get("/claim/CLM_F1/asset/CLM_F1.jpg")
+        assert asset_resp.status_code == 200 and asset_resp.data == img_a
+        assert "no-store" in (asset_resp.headers.get("Cache-Control") or "")
+        assert cl_f1.get("/claim/CLM_F1/asset/CLM_F1_ndvi.png").status_code == 200
+        rep_f1_html = cl_f1.get("/claim/CLM_F1").data.decode("utf-8")
+        assert "/claim/CLM_F1/asset/CLM_F1.jpg" in rep_f1_html
+        assert "/static/uploads/" not in rep_f1_html
+
+        # 2. F-14.4: Open-redirect validation on farmer and officer logins
+        off_user = os.environ.get("CROPVERIFY_OFFICER_USER") or "officer"
+        off_pass = os.environ.get("CROPVERIFY_OFFICER_PASS") or "cropverify-officer"
+        for bad_next in ("//evil.example/phish", "///evil.example", "https://evil.example", "/\\evil.example", "http:evil.example"):
+            r_off = anon.post("/officer/login", data={"username": off_user, "password": off_pass, "next": bad_next})
+            assert r_off.status_code == 302 and r_off.headers["Location"] == "/dashboard"
+            r_frm = anon.post("/login", data={"phone": "9888000011", "password": "pass1234", "next": bad_next})
+            assert r_frm.status_code == 302 and r_frm.headers["Location"] == "/farmer/dashboard"
+
+        r_ok_next = anon.post("/officer/login", data={"username": off_user, "password": off_pass, "next": "/claim/CLM_F1?saved=1"})
+        assert r_ok_next.status_code == 302 and r_ok_next.headers["Location"] == "/claim/CLM_F1?saved=1"
+
+        # 3. F-14.5: Oversized >16 MB request fails cleanly with 413 JSON before reading unbounded body
+        assert A.app.config.get("MAX_CONTENT_LENGTH") == 16 * 1024 * 1024
+        r_huge = cl_f1.post(
+            "/submit",
+            data={
+                "photo": (io.BytesIO(b"z" * (16 * 1024 * 1024 + 2048)), "too_big.jpg"),
+                "field_lat": "13.34",
+                "field_lon": "74.74",
+                "damage_date": "2026-10-20",
+                "source": "upload",
+            },
+            content_type="multipart/form-data",
+        )
+        assert r_huge.status_code == 413 and "error" in (r_huge.get_json() or {})
+
+        # 4. F-14.8: CSV formula prefixes neutralized while headers & numeric negatives stay intact
+        cl_off = A.app.test_client()
+        with cl_off.session_transaction() as sess:
+            sess["role"] = "officer"
+            sess["officer_user"] = "sec_auditor"
+        assert cl_off.get("/claim/CLM_F1/asset/CLM_F1.jpg").status_code == 200
+        csv_resp = cl_off.get("/dashboard/export.csv")
+        assert csv_resp.status_code == 200
+        parsed_rows = list(pycsv.reader(io.StringIO(csv_resp.data.decode("utf-8"))))
+        hdr = parsed_rows[0]
+        r_f1 = next(row for row in parsed_rows[1:] if row[0] == "CLM_F1")
+        assert r_f1[hdr.index("farmer_name")] == "'=CMD|'/C calc'!A0"
+        assert r_f1[hdr.index("district")] == "'+1+1"
+        assert r_f1[hdr.index("field_name")] == "'-2+3"
+        assert r_f1[hdr.index("officer_remarks")] == "'@SUM(1,1)"
+        assert r_f1[hdr.index("mean_ndvi")] == "-0.12"
+    finally:
+        A.DB, A.UP, A.ALLOW_UPLOAD, satellite._stac = old_db, old_up, old_allow, old_stac
 
 
 if __name__ == "__main__":

@@ -34,9 +34,9 @@
       </div>
       <div style="display:flex; gap:10px; align-items:flex-start;">
         {% if sat.ndvi_map_file %}
-          <img src="/static/uploads/{{ sat.ndvi_map_file }}" alt="NDVI Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border); image-rendering:pixelated;">
+          <img src="/claim/{{ c.id }}/asset/{{ sat.ndvi_map_file }}" alt="NDVI Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border); image-rendering:pixelated;">
         {% elif sat.rgb_map_file %}
-          <img src="/static/uploads/{{ sat.rgb_map_file }}" alt="Sentinel-2 RGB Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border); image-rendering:pixelated;">
+          <img src="/claim/{{ c.id }}/asset/{{ sat.rgb_map_file }}" alt="Sentinel-2 RGB Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border); image-rendering:pixelated;">
         {% endif %}
         <div style="font-size:0.86rem;">
           <div><b>Source:</b> {{ sat.source }}</div>
@@ -57,11 +57,11 @@
         <span class="badge">{{ c.source|upper }}</span>
       </div>
       <div style="display:flex; gap:10px; align-items:flex-start;">
-        <img src="/static/uploads/{{ c.id }}.jpg" alt="Crop Photo Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border);">
+        <img src="/claim/{{ c.id }}/asset/{{ c.id }}.jpg" alt="Crop Photo Preview" style="width:78px; height:78px; object-fit:cover; border-radius:6px; border:1px solid var(--border);">
         <div style="font-size:0.86rem;">
           <div><b>Assessment:</b> {{ c.photo.verdict or '-' }}</div>
           <div><b>Global ELA:</b> {{ c.photo.ela_score }} (flagged: {{ c.photo.ela_flag }})</div>
-          <div><b>Duplicates:</b> Exact {{ c.photo.exact_duplicate_of or 'none' }} | Near {{ c.photo.near_duplicate_of or 'none' }}</div>
+          <div><b>Duplicates:</b> Exact {{ c.photo.exact_duplicate_of or 'none' }} | {{ 'Mirrored Near' if (c.photo.get('near_duplicate_is_mirrored') or (c.photo.near_duplicate_method and 'Mirrored' in c.photo.near_duplicate_method)) else 'Near' }} {{ c.photo.near_duplicate_of or 'none' }}{% if c.photo.get('weak_duplicate_matches') %} | Partial {{ c.photo.weak_duplicate_matches|length }} (0 pts){% endif %}</div>
           <div><b>EXIF GPS / Phone:</b> {{ 'matched' if c.gps.exif_matches_phone else ('mismatch' if c.gps.exif_matches_phone is false else 'n/a') }}</div>
         </div>
       </div>
@@ -263,13 +263,13 @@
     <div class="photo-pair" style="margin:12px 0;">
       {% if sat.rgb_map_file %}
       <div>
-        <img src="/static/uploads/{{ sat.rgb_map_file }}" alt="Sentinel-2 True Color RGB" style="max-width:280px; image-rendering:pixelated;">
+        <img src="/claim/{{ c.id }}/asset/{{ sat.rgb_map_file }}" alt="Sentinel-2 True Color RGB" style="max-width:280px; image-rendering:pixelated;">
         <p class="muted">Sentinel-2 L2A True Color RGB ({{ sat.selected_date }}, 10 m native pixels)</p>
       </div>
       {% endif %}
       {% if sat.ndvi_map_file %}
       <div>
-        <img src="/static/uploads/{{ sat.ndvi_map_file }}" alt="Sentinel-2 NDVI Map" style="max-width:280px; image-rendering:pixelated;">
+        <img src="/claim/{{ c.id }}/asset/{{ sat.ndvi_map_file }}" alt="Sentinel-2 NDVI Map" style="max-width:280px; image-rendering:pixelated;">
         <p class="muted">NDVI Spatial Map (white outline = {% if c.field_polygon %}registered field polygon{% else %}30 m buffer{% endif %})</p>
         <div style="display:flex; flex-wrap:wrap; gap:6px; font-size:0.78rem; margin-top:4px;">
           <span class="badge" style="background:#991b1b;color:#fff;">&le;0.15 Bare/Water</span>
@@ -333,8 +333,9 @@
 {% set cnn_low_zero = (cnn and cnn.get('status') == 'OK' and (cnn.get('prediction') or '')|lower == 'manipulated' and (cnn.get('confidence_band') or '')|upper == 'LOW' and cnn.get('localization_available') and cnn.get('tampered_area_pct') == 0.0) %}
 <div class="card">
   <h3>Photo Forensics &amp; 4&times;4 Regional ELA</h3>
+  {% set show_photo_warn = c.photo.provenance_flags or c.photo.editing_software or c.photo.ela_flag or c.photo.exact_duplicate_of or c.photo.near_duplicate_of or (c.photo.capture_date_check and c.photo.capture_date_check.get('flag')) or (cnn and cnn.get('flagged')) or (c.photo.missing_metadata and c.source != 'live') or (c.photo.get('metadata_status') == 'MALFORMED') %}
   {% if c.photo.verdict %}
-    <div class="{{ 'warn' if (c.photo.provenance_flags or c.photo.editing_software or c.photo.ela_flag or c.photo.exact_duplicate_of or c.photo.near_duplicate_of or c.photo.missing_metadata) else 'info' }}">
+    <div class="{{ 'warn' if show_photo_warn else 'info' }}">
       <b>Photo Origin Assessment:</b> {{ c.photo.verdict }}
     </div>
   {% endif %}
@@ -345,22 +346,22 @@
   {% endif %}
   <div class="photo-pair" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
     <div>
-      <img src="/static/uploads/{{ c.id }}.jpg" alt="Claim Photo">
+      <img src="/claim/{{ c.id }}/asset/{{ c.id }}.jpg" alt="Claim Photo">
       <p class="muted">Original Photo ({{ c.photo.format }} {{ c.photo.size[0] }}&times;{{ c.photo.size[1] }})</p>
     </div>
     <div>
-      <img src="/static/uploads/{{ c.id }}_ela.png" alt="Error Level Analysis">
+      <img src="/claim/{{ c.id }}/asset/{{ c.id }}_ela.png" alt="Error Level Analysis">
       <p class="muted">ELA Heatmap (Global score: <b>{{ c.photo.ela_score }}</b>, flagged: <b>{{ c.photo.ela_flag }}</b>)</p>
     </div>
     {% if reg_ela_exists %}
     <div>
-      <img src="/static/uploads/{{ c.id }}_reg_ela.png" alt="4x4 Regional ELA">
+      <img src="/claim/{{ c.id }}/asset/{{ c.id }}_reg_ela.png" alt="4x4 Regional ELA">
       <p class="muted">4&times;4 Regional ELA (Flagged: <b>{{ c.photo.regional_ela.flagged_regions|join(', ') if c.photo.regional_ela and c.photo.regional_ela.flagged_regions else 'none' }}</b>)</p>
     </div>
     {% endif %}
     {% if tamper_loc_exists %}
     <div>
-      <img src="/static/uploads/{{ c.id }}_tamper_loc.png" alt="CNN Pixel Localization Overlay">
+      <img src="/claim/{{ c.id }}/asset/{{ c.id }}_tamper_loc.png" alt="CNN Pixel Localization Overlay">
       <p class="muted">CNN Tamper Localization (Suspected area: <b>{{ c.photo.cnn.tampered_area_pct if c.photo.cnn and c.photo.cnn.tampered_area_pct is not none else '-' }}%</b>, peak prob: <b>{{ c.photo.cnn.mask_peak_prob if c.photo.cnn and c.photo.cnn.mask_peak_prob is not none else '-' }}</b>)</p>
     </div>
     {% endif %}
@@ -382,7 +383,7 @@
 
   <table>
     <tr><th>Forensic Signal</th><th>Value</th></tr>
-    <tr><td>Camera EXIF</td><td>{{ c.photo.exif.make or '-' }} {{ c.photo.exif.model }} | Taken: {{ c.photo.exif.datetime or 'missing' }}</td></tr>
+    <tr><td>Camera EXIF</td><td>{{ c.photo.exif.make or '-' }} {{ c.photo.exif.model }} | Taken: {{ c.photo.exif.datetime or 'missing' }}{% if c.photo.get('metadata_status') %} <span class="badge">{{ c.photo.get('metadata_status') }}</span>{% endif %}{% if c.photo.exif.get('gps_status') in ('MALFORMED_GPS', 'NULL_ISLAND_GPS') %} <span class="badge">{{ c.photo.exif.get('gps_status') }}</span>{% endif %}</td></tr>
     {% set dc = c.photo.get('capture_date_check') %}
     {% if dc %}
     <tr><td>EXIF Date vs Damage Date</td><td><span class="badge">{{ dc.get('status', '-') }}</span> — {{ dc.get('note') or '-' }}</td></tr>
@@ -390,7 +391,17 @@
     <tr><td>ELA Interpretation</td><td>{{ c.photo.get('ela_interpretation') or ('Elevated ELA' if c.photo.ela_flag else 'No strong ELA anomaly detected') }}</td></tr>
     <tr><td>Editing Software Tag</td><td>{{ c.photo.exif.software or 'none' }} (flagged: <b>{{ c.photo.editing_software }}</b>)</td></tr>
     <tr><td>AI / Stock / Format Hints</td><td>{{ c.photo.provenance_flags|join(', ') if c.photo.provenance_flags else 'none' }}</td></tr>
-    <tr><td>Duplicate Detection</td><td>Exact (SHA-256): <b>{{ c.photo.exact_duplicate_of or 'none' }}</b> | Near ({{ c.photo.near_duplicate_method or 'dHash/pHash' }}{% if c.photo.get('near_duplicate_confidence') %}, {{ c.photo.get('near_duplicate_confidence') }}{% endif %}): <b>{{ c.photo.near_duplicate_of or 'none' }}</b></td></tr>
+    <tr>
+      <td>Duplicate Detection</td>
+      <td>
+        {% set is_mir = c.photo.get('near_duplicate_is_mirrored') or (c.photo.near_duplicate_method and 'Mirrored' in c.photo.near_duplicate_method) %}
+        Exact (SHA-256): <b>{{ c.photo.exact_duplicate_of or 'none' }}</b>{% if c.photo.exact_duplicate_of and c.photo.get('exact_duplicate_same_farmer') is not none %} <span class="muted">({{ 'same farmer' if c.photo.get('exact_duplicate_same_farmer') else 'cross-farmer' }}{% if c.photo.get('exact_duplicate_prior_status') %}; prior: {{ c.photo.get('exact_duplicate_prior_status') }}{% endif %})</span>{% endif %}
+        | {{ 'Mirrored Near' if is_mir else 'Near' }} ({{ c.photo.near_duplicate_method or 'dHash/pHash' }}{% if c.photo.get('near_duplicate_confidence') %}, {{ c.photo.get('near_duplicate_confidence') }}{% endif %}): <b>{{ c.photo.near_duplicate_of or 'none' }}</b>{% if c.photo.near_duplicate_of and c.photo.get('near_duplicate_same_farmer') is not none %} <span class="muted">({{ 'same farmer' if c.photo.get('near_duplicate_same_farmer') else 'cross-farmer' }}{% if c.photo.get('near_duplicate_prior_status') %}; prior: {{ c.photo.get('near_duplicate_prior_status') }}{% endif %})</span>{% endif %}
+        {% if c.photo.get('weak_duplicate_matches') %}
+          <br><span class="muted">Informational single-hash similarity (0 pts): {% for wm in c.photo.weak_duplicate_matches[:3] %}{{ wm.claim_id }} ({{ wm.method }}{% if wm.dhash_distance is not none %}, dHash={{ wm.dhash_distance }}{% endif %}{% if wm.phash_distance is not none %}, pHash={{ wm.phash_distance }}{% endif %}){% if not loop.last %}; {% endif %}{% endfor %}</span>
+        {% endif %}
+      </td>
+    </tr>
     {% set rev = c.photo.get('reverse_image_search') %}
     <tr>
       <td>Reverse-Image Search</td>
@@ -523,13 +534,14 @@
     satTiles.addTo(map);
 
     const overlays = {};
+    const claimId = {{ c.id | tojson }};
     let rgbLayer = null, ndviLayer = null;
     if (visBounds && rgbFile) {
-      rgbLayer = L.imageOverlay('/static/uploads/' + rgbFile, visBounds, { opacity: 0.78 });
+      rgbLayer = L.imageOverlay('/claim/' + encodeURIComponent(claimId) + '/asset/' + encodeURIComponent(rgbFile), visBounds, { opacity: 0.78 });
       overlays['Sentinel-2 True Color ({{ c.satellite.selected_date or "Selected" }})'] = rgbLayer;
     }
     if (visBounds && ndviFile) {
-      ndviLayer = L.imageOverlay('/static/uploads/' + ndviFile, visBounds, { opacity: 0.75 });
+      ndviLayer = L.imageOverlay('/claim/' + encodeURIComponent(claimId) + '/asset/' + encodeURIComponent(ndviFile), visBounds, { opacity: 0.75 });
       overlays['Sentinel-2 NDVI Overlay'] = ndviLayer;
     }
 
