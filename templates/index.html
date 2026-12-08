@@ -137,6 +137,10 @@
 
 <script>
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+function getCsrfToken() {
+  const m = document.querySelector('meta[name="csrf-token"]');
+  return m ? m.getAttribute('content') : '';
+}
 let blob = null, src = 'live', stream = null;
 const v = document.getElementById('v'), c = document.getElementById('c');
 const snapBtn = document.getElementById('snapBtn'), retakeBtn = document.getElementById('retakeBtn'), closeCamBtn = document.getElementById('closeCamBtn'), picked = document.getElementById('picked');
@@ -329,7 +333,7 @@ async function submitClaim() {
   if (csv) f.append('csv_text', csv);
 
   msg('Submitting claim and retrieving evidence (may take ~15-30s)...');
-  let r = await fetch('/submit', { method: 'POST', body: f });
+  let r = await fetch('/submit', { method: 'POST', headers: { 'X-CSRF-Token': getCsrfToken() }, body: f });
   let j = await r.json();
   if (j.url) location = j.url;
   else msg(j.error || 'Submission failed.');

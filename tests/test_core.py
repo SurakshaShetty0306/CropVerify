@@ -29,6 +29,29 @@ def jpeg(im, **kw):
     return b.getvalue()
 
 
+def _csrf_client(app_mod):
+    """Return a Flask test client that injects the active session CSRF token on POST requests."""
+    if hasattr(app_mod, "clear_rate_limits"):
+        app_mod.clear_rate_limits()
+    cl = app_mod.app.test_client()
+    orig_post = cl.post
+
+    def _post_with_csrf(*args, **kwargs):
+        headers = dict(kwargs.pop("headers", None) or {})
+        if not any(k.lower() == "x-csrf-token" for k in headers):
+            with cl.session_transaction() as sess:
+                tok = sess.get("_csrf_token")
+                if not tok:
+                    import secrets
+                    tok = secrets.token_urlsafe(32)
+                    sess["_csrf_token"] = tok
+            headers["X-CSRF-Token"] = tok
+        return orig_post(*args, headers=headers, **kwargs)
+
+    cl.post = _post_with_csrf
+    return cl
+
+
 # --- trend (test inputs are hand-made, not real data)
 def test_persistent_drop():
     t = trend.analyse_trend(ser([0.7, 0.72, 0.71, 0.4, 0.38, 0.37]), "2026-09-16")
@@ -235,7 +258,7 @@ def test_flask_end_to_end(tmp_path):
     orig_stac = satellite._stac
     satellite._stac = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline test"))
     try:
-        c = A.app.test_client()
+        c = _csrf_client(A)
 
         # Public simplified homepage & removed guide link
         home_html = c.get("/").data
@@ -385,7 +408,7 @@ def test_flask_end_to_end(tmp_path):
         A.ALLOW_UPLOAD = True
 
         # Cross-farmer isolation: Farmer 2 cannot view Farmer 1's claim, PDF, delete field, or submit using Farmer 1's field_id
-        c.get("/logout")
+        c.post("/logout")
         assert c.post("/register", data={
             "name": "Other Farmer", "phone": "9845099999", "password": "otherpass1"
         }).status_code == 302
@@ -396,7 +419,7 @@ def test_flask_end_to_end(tmp_path):
         assert b"CLM-TEST-01" not in c.get("/farmer/dashboard").data
 
         # Officer login, dashboard access, test-data separation, and manual decision
-        c.get("/logout")
+        c.post("/logout")
         assert c.post("/officer/login", data={"username": "officer", "password": "wrong"}).status_code == 200
         assert c.post("/officer/login", data={"username": "officer", "password": "cropverify-officer"}).status_code == 302
         assert c.get("/dashboard").status_code == 200
@@ -625,7 +648,7 @@ def test_boundary_api_and_legacy_warning(tmp_path):
     A.DB = str(tmp_path / "c.json")
     A.UP = str(tmp_path)
     try:
-        c = A.app.test_client()
+        c = _csrf_client(A)
         assert c.post("/register", data={
             "name": "Boundary Test Farmer", "phone": "9845077777", "password": "password1"
         }).status_code == 302
@@ -809,7 +832,7 @@ def test_advanced_forensics_localization_calibration_and_report(tmp_path):
     A.ALLOW_UPLOAD = True
     satellite._stac = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline test"))
     try:
-        cl = A.app.test_client()
+        cl = _csrf_client(A)
         cl.post("/register", data={
             "name": "Test Farmer", "phone": "9800001111", "district": "Udupi",
             "village": "Kaup", "preferred_crop": "Paddy", "password": "pass1234",
@@ -950,7 +973,7 @@ def test_gps_clarity_upload_policy_and_cnn_low_zero_warning(tmp_path):
             })
             A.save(rows)
 
-        cl = A.app.test_client()
+        cl = _csrf_client(A)
         cl.post("/officer/login", data={"username": "officer", "password": "cropverify-officer"})
 
         # Case 1: MANIPULATED + LOW + 0% + remote upload phone GPS, missing EXIF
@@ -997,7 +1020,7 @@ def test_phase1_portals_otp_workflow_and_audit_trail(tmp_path):
     auth_mod.clear_otp_rate_limits()
 
     try:
-        cl = A.app.test_client()
+        cl = _csrf_client(A)
 
         # Public officer registration must not exist
         assert cl.get("/officer/register").status_code == 404
@@ -1009,7 +1032,7 @@ def test_phase1_portals_otp_workflow_and_audit_trail(tmp_path):
             "name": "Farmer One", "phone": "9845111111", "district": "Udupi",
             "village": "Kaup", "preferred_crop": "Paddy", "password": "secretOne1",
         }).status_code == 302
-        cl.get("/logout")
+        cl.post("/logout")
         assert cl.post("/login", data={"phone": "9845111111", "password": "wrongpass"}).status_code == 200
         assert cl.get("/farmer/dashboard").status_code == 302
         assert cl.post("/login", data={"phone": "9845111111", "password": "secretOne1"}).status_code == 302
@@ -1038,7 +1061,7 @@ def test_phase1_portals_otp_workflow_and_audit_trail(tmp_path):
         assert cl.post("/claim/CLM-P1-01/decide", data={"d": "Approved"}).status_code == 403
 
         # OTP rate-limit, cooldown, expiry, and attempt lock checks (mocked Twilio adapter)
-        cl.get("/logout")
+        cl.post("/logout")
         os.environ["TWILIO_ACCOUNT_SID"] = "AC_TEST"
         os.environ["TWILIO_AUTH_TOKEN"] = "TOK_TEST"
         os.environ["TWILIO_VERIFY_SERVICE_SID"] = "VA_TEST"
@@ -1067,7 +1090,7 @@ def test_phase1_portals_otp_workflow_and_audit_trail(tmp_path):
         assert cl.post("/auth/otp/request", json={"phone": "9845111111"}).status_code == 200
         r_ok = cl.post("/auth/otp/verify", json={"phone": "9845111111", "code": "123456"})
         assert r_ok.status_code == 200 and r_ok.get_json()["url"] == "/farmer/dashboard"
-        cl.get("/logout")
+        cl.post("/logout")
 
         # Cross-farmer isolation
         assert cl.post("/register", data={
@@ -1077,14 +1100,17 @@ def test_phase1_portals_otp_workflow_and_audit_trail(tmp_path):
         assert cl.get("/claim/CLM-P1-01/pdf").status_code == 403
         assert cl.get("/claim/CLM-P1-01/geojson").status_code == 403
         assert b"CLM-P1-01" not in cl.get("/farmer/dashboard").data
-        cl.get("/logout")
+        cl.post("/logout")
 
         # Officer login, dashboard search/status filter, multi-step workflow decisions & audit trail
         assert cl.post("/officer/login", data={"username": "officer", "password": "cropverify-officer"}).status_code == 302
         assert b"CLM-P1-01" in cl.get("/dashboard?q=CLM-P1-01").data
         assert b"CLM-P1-01" in cl.get("/dashboard?status=Submitted").data
         assert b"CLM-P1-01" not in cl.get("/dashboard?status=Approved").data
-        assert cl.post("/claim/CLM-P1-01/decide", data={"d": "InvalidAction"}).status_code == 400
+        r_inv = cl.post("/claim/CLM-P1-01/decide", data={"d": "InvalidAction"})
+        assert r_inv.status_code == 303 and "/claim/CLM-P1-01?err=" in (r_inv.headers.get("Location") or "")
+        r_inv_follow = cl.post("/claim/CLM-P1-01/decide", data={"d": "InvalidAction"}, follow_redirects=True)
+        assert r_inv_follow.status_code == 200 and b"Invalid officer decision selection." in r_inv_follow.data
 
         # Step 1 -> Under Review
         assert cl.post("/claim/CLM-P1-01/decide", data={"d": "Under Review", "remarks": "Initial inspection"}).status_code == 302
@@ -1093,13 +1119,13 @@ def test_phase1_portals_otp_workflow_and_audit_trail(tmp_path):
         assert b"CLM-P1-01" in cl.get("/dashboard?status=Additional+Evidence+Required").data
 
         # Verify Farmer One sees Additional Evidence Required alert & officer remarks
-        cl.get("/logout")
+        cl.post("/logout")
         cl.post("/login", data={"phone": "9845111111", "password": "secretOne1"})
         fd_html = cl.get("/farmer/dashboard").data.decode("utf-8")
         assert "Additional Evidence Required" in fd_html and "Upload clearer wide plot view" in fd_html
 
         # Officer approves finally -> audit trail records all 3 transitions + NOT_ASSESSED preserved
-        cl.get("/logout")
+        cl.post("/logout")
         cl.post("/officer/login", data={"username": "officer", "password": "cropverify-officer"})
         assert cl.post("/claim/CLM-P1-01/decide", data={"d": "Approved", "remarks": "Additional evidence verified"}).status_code == 302
 
@@ -1176,7 +1202,7 @@ def test_farmer_dashboard_kpi_and_status_consistency(tmp_path):
     A.DB = str(tmp_path / "claims.json")
     A.UP = str(tmp_path)
     try:
-        cl = A.app.test_client()
+        cl = _csrf_client(A)
         cl.post("/register", data={
             "name": "KPI Farmer", "phone": "9845333333", "password": "kpipass123",
         })
@@ -1241,7 +1267,7 @@ def test_phase2_integration_validation_and_complete_workflow(tmp_path):
         RuntimeError("5 STAC candidate scene(s) found, but Sentinel-2 COG raster reads failed/timed out (timeout)")
     )
     try:
-        cl = A.app.test_client()
+        cl = _csrf_client(A)
         assert cl.post("/register", data={
             "name": "Phase2 Farmer", "phone": "9845444444", "district": "Udupi",
             "village": "Brahmavar", "preferred_crop": "Paddy", "password": "phase2pass",
@@ -1300,13 +1326,13 @@ def test_phase2_integration_validation_and_complete_workflow(tmp_path):
         assert "CLM-P2-E2E" in p_claim and "12.5 m" in p_claim and "SATELLITE DATA UNAVAILABLE" in p_claim
 
         # Officer reviews and updates status -> Farmer observes update
-        cl.get("/logout")
+        cl.post("/logout")
         assert cl.post("/officer/login", data={"username": "officer", "password": "cropverify-officer"}).status_code == 302
         assert b"CLM-P2-E2E" in cl.get("/dashboard?q=CLM-P2-E2E&status=Submitted").data
         assert cl.post("/claim/CLM-P2-E2E/decide", data={"d": "Additional Evidence Required", "remarks": "Need close-up leaf photo"}).status_code == 302
         assert cl.post("/claim/CLM-P2-E2E/decide", data={"d": "Approved", "remarks": "Officer field verification complete"}).status_code == 302
 
-        cl.get("/logout")
+        cl.post("/logout")
         cl.post("/login", data={"phone": "9845444444", "password": "phase2pass"})
         f_dash = cl.get("/farmer/dashboard").data.decode("utf-8")
         assert "Approved" in f_dash and "Officer field verification complete" in f_dash
@@ -1393,7 +1419,7 @@ def test_batch3a_pdf_section3_geometry_and_acquisition_timing_labels(tmp_path):
     A.UP = str(tmp_path)
     (tmp_path / "claims.json").write_text(json.dumps([claim_poly]), encoding="utf-8")
     try:
-        cl = A.app.test_client()
+        cl = _csrf_client(A)
         with cl.session_transaction() as sess:
             sess["role"] = "officer"
             sess["officer_user"] = "officer"
@@ -1655,7 +1681,7 @@ def test_step_a_duplicate_pool_live_canvas_and_ui_pdf_consistency(tmp_path):
     A.ALLOW_UPLOAD = True
     satellite._stac = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline test"))
     try:
-        cl = A.app.test_client()
+        cl = _csrf_client(A)
         cl.post("/register", data={
             "name": "StepA Farmer", "phone": "9811122233", "district": "Udupi",
             "village": "Kaup", "preferred_crop": "Paddy", "password": "stepapass1",
@@ -2026,7 +2052,7 @@ def test_step_c_legacy_missing_hashes_and_ui_pdf_labels(tmp_path):
         ]
         A.save(claims_seed)
 
-        cl = A.app.test_client()
+        cl = _csrf_client(A)
         with cl.session_transaction() as sess:
             sess["role"] = "officer"
             sess["officer_user"] = "off_stepc"
@@ -2143,7 +2169,7 @@ def test_batch4a_claim_asset_auth_open_redirect_upload_cap_and_csv_escaping(tmp_
         A.save(claims_seed)
 
         # 1. F-14.1: Direct /static/uploads/* blocked, /static/style.css preserved, /claim/<cid>/asset/* enforces ownership
-        anon = A.app.test_client()
+        anon = _csrf_client(A)
         assert anon.get("/static/style.css").status_code == 200
         for blocked_up in (
             "/static/uploads/52a89af8.jpg",
@@ -2158,7 +2184,7 @@ def test_batch4a_claim_asset_auth_open_redirect_upload_cap_and_csv_escaping(tmp_
             assert anon.get(blocked_up).status_code == 403, f"Expected 403 for {blocked_up}"
         assert anon.get("/claim/CLM_F1/asset/CLM_F1.jpg").status_code == 401
 
-        cl_f2 = A.app.test_client()
+        cl_f2 = _csrf_client(A)
         with cl_f2.session_transaction() as sess:
             sess["role"] = "farmer"
             sess["farmer_id"] = f2["id"]
@@ -2167,7 +2193,7 @@ def test_batch4a_claim_asset_auth_open_redirect_upload_cap_and_csv_escaping(tmp_
         assert cl_f2.get("/claim/CLM_F2/asset/..%2Fclaims.json").status_code == 404
         assert cl_f2.get("/claim/CLM_F2/asset/CLM_F2.jpg").status_code == 200
 
-        cl_f1 = A.app.test_client()
+        cl_f1 = _csrf_client(A)
         with cl_f1.session_transaction() as sess:
             sess["role"] = "farmer"
             sess["farmer_id"] = f1["id"]
@@ -2207,7 +2233,7 @@ def test_batch4a_claim_asset_auth_open_redirect_upload_cap_and_csv_escaping(tmp_
         assert r_huge.status_code == 413 and "error" in (r_huge.get_json() or {})
 
         # 4. F-14.8: CSV formula prefixes neutralized while headers & numeric negatives stay intact
-        cl_off = A.app.test_client()
+        cl_off = _csrf_client(A)
         with cl_off.session_transaction() as sess:
             sess["role"] = "officer"
             sess["officer_user"] = "sec_auditor"

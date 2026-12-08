@@ -466,7 +466,8 @@
   </div>
   {% if is_officer %}
   <form method="post" action="/claim/{{ c.id }}/decide" style="margin-top:10px;" onsubmit="return confirmOfficerDecision(this);">
-    <label for="remarks">Officer Remarks (recommended when rejecting or requesting additional evidence)</label>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="remarks">Officer Remarks (required when rejecting or requesting additional evidence)</label>
     <input id="remarks" name="remarks" value="{{ c.officer_remarks or '' }}" placeholder="e.g. Verified NDVI drop, photo forensics, and field GPS; or specify required evidence">
     <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:12px;">
       <button name="d" value="Under Review" class="btn-secondary">Mark Under Review</button>

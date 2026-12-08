@@ -49,8 +49,8 @@ header {
   font-weight: 500;
   opacity: 0.85;
 }
-nav { display: flex; flex-wrap: wrap; gap: 8px; }
-nav a {
+nav { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+nav a, nav form button.nav-btn {
   color: #e6f4ec;
   text-decoration: none;
   padding: 7px 12px;
@@ -58,8 +58,13 @@ nav a {
   font-size: 0.92rem;
   font-weight: 600;
   background: rgba(255,255,255,0.08);
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1.5;
 }
-nav a:hover, nav a.active { background: rgba(255,255,255,0.22); color: #fff; }
+nav a:hover, nav a.active, nav form button.nav-btn:hover { background: rgba(255,255,255,0.22); color: #fff; }
+nav form.nav-logout { display: inline; margin: 0; }
 main { max-width: 1020px; margin: 20px auto; padding: 0 16px 40px; }
 .card {
   background: var(--surface);

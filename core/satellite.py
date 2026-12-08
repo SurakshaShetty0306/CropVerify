@@ -22,6 +22,19 @@ CLOUD_CONTEXT_SCL = (3, 7, 8, 9, 10)  # shadow, unclassified/low-prob cloud, med
 MIN_ADEQUATE_PIXELS = 9  # >=9 Sentinel-2 10m pixels (~0.09 ha) for reliable field-level sample
 
 
+def derive_data_mode(sat: dict | None) -> str:
+    """Derive canonical satellite data mode label consistently across UI, PDF, and CSV."""
+    s = sat or {}
+    explicit = s.get("data_mode")
+    if explicit:
+        return str(explicit)
+    if s.get("unavailable"):
+        return "UNAVAILABLE DATA"
+    if s.get("simulated"):
+        return "OFFLINE TEST DATA"
+    return "LIVE SATELLITE DATA"
+
+
 def scale_stac_reflectance(raw_dn, asset_meta=None, properties=None, collection="sentinel-2-l2a"):
     """Convert raw STAC raster DN to surface reflectance using collection-aware semantics.
 

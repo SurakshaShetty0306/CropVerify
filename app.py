@@ -6,6 +6,7 @@ import datetime as dt
 import functools
 import io
 import json
+import logging
 import math
 import os
 import posixpath
@@ -17,7 +18,13 @@ import urllib.parse
 import urllib.request
 import uuid
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory, session
-from core import auth, forensics, fusion, gps, pdf_report, satellite, trend
+from core import auth, forensics, fusion, gps, pdf_report, satellite, security, trend
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+LOGGER = logging.getLogger("cropverify")
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 UP = os.path.join(BASE, "static", "uploads")
@@ -27,10 +34,12 @@ os.makedirs(os.path.dirname(DB), exist_ok=True)
 MAX_PHOTO_BYTES = 15 * 1024 * 1024
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("CROPVERIFY_SECRET_KEY") or "cropverify-local-dev-session-key"
+app.secret_key, _USING_EPHEMERAL_SECRET = security.resolve_secret_key()
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_NAME="cropverify_session",
+    PERMANENT_SESSION_LIFETIME=dt.timedelta(hours=8),
     MAX_CONTENT_LENGTH=16 * 1024 * 1024,
 )
 if os.environ.get("CROPVERIFY_REQUIRE_HTTPS") == "1" or "--https" in sys.argv:
@@ -39,6 +48,20 @@ ALLOW_UPLOAD = os.environ.get("CROPVERIFY_ALLOW_UPLOAD", "1") != "0" and "--no-u
 DEV_MODE = os.environ.get("CROPVERIFY_DEV_MODE") == "1"
 _LAST_GEOCODE_TS = 0.0
 _CLAIMS_LOCK = threading.RLock()
+_RATE_LIMITER = security.SlidingWindowLimiter()
+
+
+def clear_rate_limits():
+    """Clear in-memory application and OTP rate-limit counters (intended for isolated tests)."""
+    _RATE_LIMITER.clear()
+    auth.clear_otp_rate_limits()
+
+
+def refresh_secret_key_from_env():
+    """Re-evaluate Flask secret_key cleanly from current environment settings."""
+    key, is_ephemeral = security.resolve_secret_key()
+    app.secret_key = key
+    return not is_ephemeral
 
 WORKFLOW_STATUSES = (
     "Submitted",
@@ -91,16 +114,11 @@ def _farmers_path():
 
 
 def _load_json(path):
-    if not os.path.exists(path):
-        return []
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+    return security.load_json_list(path)
 
 
 def _save_json(path, rows):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(rows, fh, indent=2)
+    security.save_json_atomic(path, rows)
 
 
 def load():
@@ -132,6 +150,7 @@ def inject_auth():
         "current_farmer": farmer,
         "current_role": session.get("role"),
         "officer_user": session.get("officer_user") if session.get("role") == "officer" else None,
+        "csrf_token": security.get_or_create_csrf_token(session),
     }
 
 
@@ -220,18 +239,93 @@ def _allowed_claim_assets(claim_row: dict) -> set[str]:
     return allowed
 
 
+def _wants_json_error() -> bool:
+    return bool(
+        request.is_json
+        or request.path == "/submit"
+        or request.path.startswith("/api/")
+        or request.path.startswith("/auth/otp/")
+        or (request.path.startswith("/fields") and bool(request.headers.get("X-CSRF-Token") or request.is_json))
+    )
+
+
+def _client_ip() -> str:
+    return (request.remote_addr or "local").strip()
+
+
+def _extract_request_csrf() -> str | None:
+    hdr = request.headers.get("X-CSRF-Token")
+    if hdr:
+        return hdr
+    max_len = app.config.get("MAX_CONTENT_LENGTH")
+    if max_len and request.content_length and request.content_length > max_len:
+        abort(413)
+    if request.is_json:
+        payload = request.get_json(silent=True) or {}
+        if isinstance(payload, dict) and payload.get("csrf_token"):
+            return str(payload.get("csrf_token"))
+    return request.form.get("csrf_token")
+
+
 @app.before_request
 def _block_direct_claim_uploads():
     norm = posixpath.normpath(request.path.replace("\\", "/")).lower()
     if norm == "/static/uploads" or norm.startswith("/static/uploads/"):
+        LOGGER.warning("Blocked direct static upload access path=%s ip=%s", norm[:80], _client_ip())
         abort(403)
+
+
+@app.before_request
+def _enforce_csrf():
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        tok = _extract_request_csrf()
+        if not security.verify_csrf_token(session, tok):
+            LOGGER.warning("CSRF validation failed method=%s path=%s ip=%s", request.method, request.path[:80], _client_ip())
+            if request.is_json or request.path == "/submit" or request.path.startswith("/api/") or request.path.startswith("/auth/otp/"):
+                return jsonify(error="Invalid or missing CSRF security token."), 403
+            return "Invalid or missing CSRF security token. Please reload the page and try again.", 403
+
+
+@app.after_request
+def _apply_security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(self), geolocation=(self), microphone=()")
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://unpkg.com; "
+        "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com; "
+        "connect-src 'self' https://tile.openstreetmap.org https://server.arcgisonline.com; "
+        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+    )
+    return resp
 
 
 @app.errorhandler(413)
 def handle_request_too_large(_err):
+    LOGGER.warning("Rejected oversized payload path=%s ip=%s", request.path[:80], _client_ip())
     if request.is_json or request.path == "/submit" or request.path.startswith("/api/") or request.path.startswith("/fields"):
         return jsonify(error="Request exceeds the 16 MB maximum upload limit."), 413
     return "Request payload exceeds the allowed size limit (16 MB max).", 413
+
+
+@app.errorhandler(security.StorageError)
+def handle_storage_error(err):
+    LOGGER.error("Storage error path=%s err=%s", request.path[:80], err)
+    if _wants_json_error():
+        return jsonify(error="Claim storage error occurred. Existing records were not modified."), 500
+    return "Storage service temporarily unavailable. Existing records were preserved.", 500
+
+
+@app.errorhandler(500)
+def handle_internal_error(err):
+    LOGGER.exception("Unhandled server error path=%s", request.path[:80])
+    if _wants_json_error():
+        return jsonify(error="Internal server error."), 500
+    return "Internal server error. Please try again later.", 500
 
 
 def ll(a, b):
@@ -275,7 +369,10 @@ def _buffer_ring_lonlat(lat, lon, radius_m=30.0, steps=24):
 
 def build_claim_geojson(claim):
     """Build a GeoJSON FeatureCollection distinguishing 30m GPS buffer from verified polygon."""
-    lat, lon = claim["field"][0], claim["field"][1]
+    field_pt = claim.get("field")
+    if not (isinstance(field_pt, (list, tuple)) and len(field_pt) >= 2):
+        return {"type": "FeatureCollection", "features": []}
+    lat, lon = field_pt[0], field_pt[1]
     poly = claim.get("field_polygon")
     has_poly = bool(poly and len(poly) >= 3)
     features = [
@@ -331,15 +428,35 @@ def farmer_login():
     err = None
     tab_mode = request.args.get("mode", "login")
     if request.method == "POST":
+        ip = _client_ip()
         phone = request.form.get("phone", "")
         password = request.form.get("password", "")
-        farmer = auth.authenticate_farmer(_farmers_path(), phone, password)
-        if farmer:
-            session.clear()
-            session["role"] = "farmer"
-            session["farmer_id"] = farmer["id"]
-            nxt = _safe_internal_next(request.form.get("next") or request.args.get("next"), "/farmer/dashboard")
-            return redirect(nxt)
+        acct_key = security.login_rate_key(ip, auth.normalize_phone(phone))
+        checks = [
+            ("farmer_login_fail", acct_key, 10, 300),
+            ("farmer_login_ip_fail", ip, 40, 300),
+        ]
+        with _RATE_LIMITER.reserve_login(checks, clear_on_success=("farmer_login_fail", acct_key)) as guard:
+            if not guard.allowed:
+                LOGGER.warning("Rate-limited farmer login ip=%s retry_s=%d", ip, guard.retry_after)
+                return render_template(
+                    "login.html",
+                    tab="login",
+                    error=f"Too many failed login attempts. Try again in {guard.retry_after} seconds.",
+                    otp_status=otp_status,
+                    mode=tab_mode,
+                ), 429
+            farmer = auth.authenticate_farmer(_farmers_path(), phone, password)
+            if farmer:
+                guard.mark_success()
+                session.clear()
+                session.permanent = True
+                session["role"] = "farmer"
+                session["farmer_id"] = farmer["id"]
+                security.rotate_csrf_token(session)
+                nxt = _safe_internal_next(request.form.get("next") or request.args.get("next"), "/farmer/dashboard")
+                return redirect(nxt)
+            guard.mark_failure()
         err = "Invalid mobile number or password."
     return render_template("login.html", tab="login", error=err, otp_status=otp_status, mode=tab_mode)
 
@@ -347,6 +464,17 @@ def farmer_login():
 @app.post("/register")
 def farmer_register():
     otp_status = auth.otp_provider_status()
+    ip = _client_ip()
+    allowed, retry_s = _RATE_LIMITER.record("register", ip, 25, 300)
+    if not allowed:
+        LOGGER.warning("Rate-limited farmer registration ip=%s retry_s=%d", ip, retry_s)
+        return render_template(
+            "login.html",
+            tab="login",
+            error=f"Too many registration attempts. Please try again in {retry_s} seconds.",
+            otp_status=otp_status,
+            mode="register",
+        ), 429
     farmer, err = auth.create_farmer(
         _farmers_path(),
         phone=request.form.get("phone", ""),
@@ -359,8 +487,10 @@ def farmer_register():
     if err:
         return render_template("login.html", tab="login", error=err, otp_status=otp_status, mode="register"), 400
     session.clear()
+    session.permanent = True
     session["role"] = "farmer"
     session["farmer_id"] = farmer["id"]
+    security.rotate_csrf_token(session)
     return redirect("/farmer/dashboard")
 
 
@@ -400,8 +530,11 @@ def otp_verify():
             code_http = 401
         return jsonify(error=res), code_http
     session.clear()
+    session.permanent = True
     session["role"] = "farmer"
     session["farmer_id"] = farmer["id"]
+    security.rotate_csrf_token(session)
+    LOGGER.info("Farmer OTP login succeeded id=%s", farmer["id"])
     return jsonify(ok=True, url="/farmer/dashboard")
 
 
@@ -409,18 +542,38 @@ def otp_verify():
 def officer_login():
     err = None
     if request.method == "POST":
+        ip = _client_ip()
         username = request.form.get("username", "")
         password = request.form.get("password", "")
-        if auth.officer_auth_blocked():
-            err = "Officer authentication requires CROPVERIFY_OFFICER_USER and CROPVERIFY_OFFICER_PASS environment variables."
-        elif auth.verify_officer(username, password):
-            session.clear()
-            session["role"] = "officer"
-            session["officer_user"] = username.strip()
-            nxt = _safe_internal_next(request.form.get("next") or request.args.get("next"), "/dashboard")
-            return redirect(nxt)
-        else:
-            err = "Invalid officer credentials."
+        acct_key = security.login_rate_key(ip, username)
+        checks = [
+            ("officer_login_fail", acct_key, 10, 300),
+            ("officer_login_ip_fail", ip, 40, 300),
+        ]
+        with _RATE_LIMITER.reserve_login(checks, clear_on_success=("officer_login_fail", acct_key)) as guard:
+            if not guard.allowed:
+                LOGGER.warning("Rate-limited officer login ip=%s retry_s=%d", ip, guard.retry_after)
+                return render_template(
+                    "officer_login.html",
+                    tab="officer",
+                    error=f"Too many failed login attempts. Try again in {guard.retry_after} seconds.",
+                    using_dev_defaults=not auth.officer_env_configured(),
+                    auth_blocked=auth.officer_auth_blocked(),
+                ), 429
+            if auth.officer_auth_blocked():
+                err = "Officer authentication requires CROPVERIFY_OFFICER_USER and CROPVERIFY_OFFICER_PASS environment variables."
+            elif auth.verify_officer(username, password):
+                guard.mark_success()
+                session.clear()
+                session.permanent = True
+                session["role"] = "officer"
+                session["officer_user"] = username.strip()
+                security.rotate_csrf_token(session)
+                nxt = _safe_internal_next(request.form.get("next") or request.args.get("next"), "/dashboard")
+                return redirect(nxt)
+            else:
+                guard.mark_failure()
+                err = "Invalid officer credentials."
     return render_template(
         "officer_login.html",
         tab="officer",
@@ -430,9 +583,12 @@ def officer_login():
     )
 
 
-@app.route("/logout", methods=["GET", "POST"])
+@app.post("/logout")
 def logout():
+    role = session.get("role")
     session.clear()
+    security.rotate_csrf_token(session)
+    LOGGER.info("Session logged out previous_role=%s", role or "anonymous")
     return redirect("/")
 
 
@@ -570,24 +726,26 @@ def create_field():
     if err:
         return jsonify(error=err), 400
     now = dt.datetime.now().isoformat(timespec="seconds")
-    rows = load_fields()
     fid = uuid.uuid4().hex[:8]
-    rows.append({
-        "id": fid,
-        "farmer_id": farmer["id"],
-        "name": name,
-        "farmer": (payload.get("farmer") or farmer["name"]).strip(),
-        "crop": (payload.get("crop") or farmer.get("preferred_crop") or "Paddy").strip(),
-        "center": geom["center"],
-        "polygon": geom["polygon"],
-        "area_ha": geom["area_ha"],
-        "warnings": geom["warnings"],
-        "boundary_verified": True,
-        "boundary_status": "verified_polygon",
-        "created": now,
-        "updated": now,
-    })
-    save_fields(rows)
+    with security.locked_json_file(_fields_path()):
+        rows = load_fields()
+        rows.append({
+            "id": fid,
+            "farmer_id": farmer["id"],
+            "name": name,
+            "farmer": (payload.get("farmer") or farmer["name"]).strip(),
+            "crop": (payload.get("crop") or farmer.get("preferred_crop") or "Paddy").strip(),
+            "center": geom["center"],
+            "polygon": geom["polygon"],
+            "area_ha": geom["area_ha"],
+            "warnings": geom["warnings"],
+            "boundary_verified": True,
+            "boundary_status": "verified_polygon",
+            "created": now,
+            "updated": now,
+        })
+        save_fields(rows)
+    LOGGER.info("Field registered id=%s farmer=%s area_ha=%s", fid, farmer["id"], geom["area_ha"])
     return jsonify(
         ok=True,
         id=fid,
@@ -604,12 +762,6 @@ def create_field():
 def update_field(fid):
     """Update an existing field polygon in fields.json without altering historical claim snapshots."""
     farmer = current_farmer()
-    rows = load_fields()
-    target = next((f for f in rows if f.get("id") == fid), None)
-    if not target:
-        return jsonify(error="Field not found."), 404
-    if target.get("farmer_id") != farmer["id"]:
-        return jsonify(error="You can only edit your own registered fields."), 403
     payload = request.get_json(silent=True) or {}
     name = (payload.get("name") or "").strip()
     if not name:
@@ -617,18 +769,26 @@ def update_field(fid):
     geom, err = _prepare_field_geometry(payload)
     if err:
         return jsonify(error=err), 400
-    now = dt.datetime.now().isoformat(timespec="seconds")
-    target["name"] = name
-    target["farmer"] = (payload.get("farmer") or target.get("farmer") or farmer["name"]).strip()
-    target["crop"] = (payload.get("crop") or target.get("crop") or farmer.get("preferred_crop") or "Paddy").strip()
-    target["center"] = geom["center"]
-    target["polygon"] = geom["polygon"]
-    target["area_ha"] = geom["area_ha"]
-    target["warnings"] = geom["warnings"]
-    target["boundary_verified"] = True
-    target["boundary_status"] = "verified_polygon"
-    target["updated"] = now
-    save_fields(rows)
+    with security.locked_json_file(_fields_path()):
+        rows = load_fields()
+        target = next((f for f in rows if f.get("id") == fid), None)
+        if not target:
+            return jsonify(error="Field not found."), 404
+        if target.get("farmer_id") != farmer["id"]:
+            return jsonify(error="You can only edit your own registered fields."), 403
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        target["name"] = name
+        target["farmer"] = (payload.get("farmer") or target.get("farmer") or farmer["name"]).strip()
+        target["crop"] = (payload.get("crop") or target.get("crop") or farmer.get("preferred_crop") or "Paddy").strip()
+        target["center"] = geom["center"]
+        target["polygon"] = geom["polygon"]
+        target["area_ha"] = geom["area_ha"]
+        target["warnings"] = geom["warnings"]
+        target["boundary_verified"] = True
+        target["boundary_status"] = "verified_polygon"
+        target["updated"] = now
+        save_fields(rows)
+    LOGGER.info("Field updated id=%s farmer=%s area_ha=%s", fid, farmer["id"], geom["area_ha"])
     return jsonify(
         ok=True,
         id=fid,
@@ -644,13 +804,15 @@ def update_field(fid):
 @farmer_required
 def delete_field(fid):
     farmer = current_farmer()
-    all_fields = load_fields()
-    target = next((f for f in all_fields if f["id"] == fid), None)
-    if not target:
-        abort(404)
-    if target.get("farmer_id") != farmer["id"]:
-        abort(403)
-    save_fields([f for f in all_fields if f["id"] != fid])
+    with security.locked_json_file(_fields_path()):
+        all_fields = load_fields()
+        target = next((f for f in all_fields if f["id"] == fid), None)
+        if not target:
+            abort(404)
+        if target.get("farmer_id") != farmer["id"]:
+            abort(403)
+        save_fields([f for f in all_fields if f["id"] != fid])
+    LOGGER.info("Field deleted id=%s farmer=%s", fid, farmer["id"])
     return redirect("/fields")
 
 
@@ -659,6 +821,10 @@ def delete_field(fid):
 def geocode_place():
     """Search coordinates ('lat, lon') or places via OpenStreetMap Nominatim for map centering only."""
     global _LAST_GEOCODE_TS
+    farmer = current_farmer()
+    allowed, retry_s = _RATE_LIMITER.record("geocode", f"{farmer['id']}:{_client_ip()}", 30, 60)
+    if not allowed:
+        return jsonify(error=f"Too many location searches. Retry in {retry_s} seconds."), 429
     q = (request.args.get("q") or "").strip()
     if len(q) < 2:
         return jsonify(error="Enter at least 2 characters or coordinates (lat, lon) to search."), 400
@@ -745,6 +911,10 @@ def new_claim_page():
 @farmer_required
 def submit():
     farmer = current_farmer()
+    allowed, retry_s = _RATE_LIMITER.record("submit", f"{farmer['id']}:{_client_ip()}", 30, 300)
+    if not allowed:
+        LOGGER.warning("Rate-limited claim submission farmer=%s retry_s=%d", farmer["id"], retry_s)
+        return jsonify(error=f"Too many claim submissions. Please wait {retry_s} seconds."), 429
     f = request.files.get("photo")
     field_id = (request.form.get("field_id") or "").strip()
     reg_field = next((x for x in load_fields() if x["id"] == field_id), None) if field_id else None
@@ -784,7 +954,12 @@ def submit():
 
     data = f.read(MAX_PHOTO_BYTES + 1)
     if not data or len(data) > MAX_PHOTO_BYTES:
+        LOGGER.warning("Rejected upload size farmer=%s", farmer["id"])
         return jsonify(error="Photograph file is empty or exceeds the 15 MB size limit."), 400
+    ok_img, img_err = security.validate_uploaded_image_bytes(data, getattr(f, "filename", None))
+    if not ok_img:
+        LOGGER.warning("Rejected upload content farmer=%s reason=%s", farmer["id"], img_err)
+        return jsonify(error=img_err), 400
     raw_poly = reg_field.get("polygon") if reg_field else None
     poly_valid = bool(raw_poly and len(raw_poly) >= 3 and gps.validate_polygon(raw_poly, require_polygon=True)["ok"])
     polygon = [list(pt) for pt in raw_poly] if poly_valid else None
@@ -877,6 +1052,10 @@ def submit():
             "decided_at": None,
         })
         save(latest_rows)
+    if sat.get("unavailable"):
+        LOGGER.warning("Claim submitted cid=%s priority=%s satellite=UNAVAILABLE", cid, result.get("review_priority"))
+    else:
+        LOGGER.info("Claim submitted cid=%s priority=%s satellite=%s", cid, result.get("review_priority"), satellite.derive_data_mode(sat))
     return jsonify(id=cid, url=f"/claim/{cid}")
 
 
@@ -895,8 +1074,11 @@ def _has_legacy_reflectance_warning(claim_row):
 def claim(cid):
     if session.get("role") not in ("farmer", "officer"):
         return redirect(f"/login?next=/claim/{cid}")
+    if not _CLAIM_ID_RE.fullmatch(cid or ""):
+        abort(404)
     c = next((r for r in load() if r["id"] == cid), None) or abort(404)
     if not _can_access_claim(c):
+        LOGGER.warning("Unauthorized claim view cid=%s role=%s", cid, session.get("role"))
         abort(403)
     sat = c.get("satellite", {})
     valid_series = [
@@ -931,10 +1113,17 @@ def claim(cid):
 def claim_pdf(cid):
     if session.get("role") not in ("farmer", "officer"):
         return redirect(f"/login?next=/claim/{cid}/pdf")
+    if not _CLAIM_ID_RE.fullmatch(cid or ""):
+        abort(404)
     c = next((r for r in load() if r["id"] == cid), None) or abort(404)
     if not _can_access_claim(c):
+        LOGGER.warning("Unauthorized PDF export cid=%s role=%s", cid, session.get("role"))
         abort(403)
-    pdf_bytes = pdf_report.build_claim_pdf(c, UP)
+    try:
+        pdf_bytes = pdf_report.build_claim_pdf(c, UP)
+    except Exception as exc:
+        LOGGER.exception("PDF report generation failed cid=%s err=%s", cid, type(exc).__name__)
+        return "Unable to generate PDF verification report for this claim.", 500
     return Response(
         pdf_bytes,
         mimetype="application/pdf",
@@ -946,6 +1135,8 @@ def claim_pdf(cid):
 def claim_geojson(cid):
     if session.get("role") not in ("farmer", "officer"):
         return jsonify(error="Authentication required"), 401
+    if not _CLAIM_ID_RE.fullmatch(cid or ""):
+        abort(404)
     c = next((r for r in load() if r["id"] == cid), None) or abort(404)
     if not _can_access_claim(c):
         abort(403)
@@ -987,10 +1178,17 @@ def claim_asset(cid, asset_name):
 @app.post("/claim/<cid>/decide")
 @officer_required
 def decide(cid):
+    if not _CLAIM_ID_RE.fullmatch(cid or ""):
+        abort(404)
     decision_val = (request.form.get("d") or "").strip()
     if decision_val not in DECISION_TO_STATUS:
-        return redirect(f"/claim/{cid}?err={urllib.parse.quote('Invalid officer decision selection.')}"), 400
+        return redirect(f"/claim/{cid}?err={urllib.parse.quote('Invalid officer decision selection.')}", code=303)
     remarks = (request.form.get("remarks") or "").strip()
+    if decision_val in ("Rejected", "Additional Evidence Required") and not remarks:
+        return redirect(
+            f"/claim/{cid}?err={urllib.parse.quote('Officer remarks are required when rejecting or requesting additional evidence.')}",
+            code=303,
+        )
     rows = None
     with _CLAIMS_LOCK:
         rows = load()
@@ -999,8 +1197,20 @@ def decide(cid):
         new_status = DECISION_TO_STATUS[decision_val]
         officer_id = session.get("officer_user") or "officer"
         ts = dt.datetime.now().isoformat(timespec="seconds")
+        utc_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
         history = list(c.get("decision_history") or [])
+        if not history and c.get("decision"):
+            history.append({
+                "claim_id": cid,
+                "officer_id": c.get("decided_by") or "legacy",
+                "previous_status": "Submitted",
+                "new_status": prev_status,
+                "decision": c.get("decision"),
+                "remarks": c.get("officer_remarks") or "",
+                "timestamp": c.get("decided_at") or c.get("created") or ts,
+                "legacy_snapshot": True,
+            })
         history.append({
             "claim_id": cid,
             "officer_id": officer_id,
@@ -1009,6 +1219,7 @@ def decide(cid):
             "decision": decision_val,
             "remarks": remarks,
             "timestamp": ts,
+            "utc_timestamp": utc_ts,
         })
 
         c["status"] = new_status
@@ -1018,6 +1229,7 @@ def decide(cid):
         c["decided_by"] = officer_id
         c["decision_history"] = history
         save(rows)
+    LOGGER.info("Officer decision recorded cid=%s officer=%s prev=%s new=%s", cid, officer_id, prev_status, new_status)
     return redirect(f"/claim/{cid}?saved=1")
 
 
@@ -1037,11 +1249,17 @@ def dashboard():
         }
         for r in all_rows
     ]
-    all_sorted = sorted(enriched, key=lambda r: (order[r["result"]["level"]], -r["result"]["score"]))
+    all_sorted = sorted(
+        enriched,
+        key=lambda r: (
+            order.get((r.get("result") or {}).get("level"), 2),
+            -((r.get("result") or {}).get("score") or 0),
+        ),
+    )
 
     flt = request.args.get("filter", "All")
     if flt in ("High", "Medium", "Low"):
-        filtered = [r for r in all_sorted if r["result"]["level"] == flt]
+        filtered = [r for r in all_sorted if (r.get("result") or {}).get("level") == flt]
     elif flt == "Pending":
         filtered = [r for r in all_sorted if r["workflow_status"] in ("Submitted", "Under Review", "Additional Evidence Required")]
     else:
@@ -1069,9 +1287,9 @@ def dashboard():
 
     stats = {
         "total": len(all_rows),
-        "high": sum(1 for r in all_rows if r["result"]["level"] == "High"),
-        "medium": sum(1 for r in all_rows if r["result"]["level"] == "Medium"),
-        "low": sum(1 for r in all_rows if r["result"]["level"] == "Low"),
+        "high": sum(1 for r in all_rows if (r.get("result") or {}).get("level") == "High"),
+        "medium": sum(1 for r in all_rows if (r.get("result") or {}).get("level") == "Medium"),
+        "low": sum(1 for r in all_rows if (r.get("result") or {}).get("level") == "Low"),
         "pending": sum(1 for r in enriched if r["workflow_status"] in ("Submitted", "Under Review", "Additional Evidence Required")),
         "approved": sum(1 for r in enriched if r["workflow_status"] == "Approved"),
         "rejected": sum(1 for r in enriched if r["workflow_status"] == "Rejected"),
@@ -1104,19 +1322,23 @@ def export_csv():
         "workflow_status", "decision", "officer_remarks", "decided_by", "decided_at", "decision_count",
     ])
     for r in rows:
-        sat = r.get("satellite", {})
+        sat = r.get("satellite") or {}
+        res = r.get("result") or {}
+        gps_d = r.get("gps") or {}
+        lvl = res.get("level") or "Low"
         row_vals = [
-            r["id"], r.get("farmer_name") or "", r.get("farmer_phone") or "", r.get("district") or "", r.get("crop_type") or "",
-            r["created"], r.get("field_name") or "Submitted GPS", r["damage_date"],
-            r["result"].get("review_priority", r["result"]["level"]), r["result"]["score"], r["source"],
-            r["gps"].get("phone_distance_m"), sat.get("data_mode") or ("UNAVAILABLE DATA" if sat.get("unavailable") else "LIVE SATELLITE DATA"),
+            r.get("id") or "", r.get("farmer_name") or "", r.get("farmer_phone") or "", r.get("district") or "", r.get("crop_type") or "",
+            r.get("created") or "", r.get("field_name") or "Submitted GPS", r.get("damage_date") or "",
+            res.get("review_priority") or str(lvl).upper(), res.get("score", 0), r.get("source") or "",
+            gps_d.get("phone_distance_m"), satellite.derive_data_mode(sat),
             sat.get("source"), sat.get("selected_date"), sat.get("mean_ndvi"),
-            sat.get("trend", {}).get("status"), claim_workflow_status(r),
+            (sat.get("trend") or {}).get("status"), claim_workflow_status(r),
             r.get("decision") or "Pending", r.get("officer_remarks") or "",
             r.get("decided_by") or "", r.get("decided_at") or "", len(r.get("decision_history") or []),
         ]
         w.writerow([_safe_csv_cell(v) for v in row_vals])
-    return Response(buf.getvalue(), mimetype="text/csv",
+    LOGGER.info("Officer CSV exported officer=%s rows=%d", session.get("officer_user") or "officer", len(rows))
+    return Response(buf.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": "attachment; filename=cropverify_claims.csv"})
 
 

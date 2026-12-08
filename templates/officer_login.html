@@ -14,12 +14,12 @@
     <div class="warn">Officer login is locked until <code>CROPVERIFY_OFFICER_USER</code> and <code>CROPVERIFY_OFFICER_PASS</code> are configured.</div>
   {% elif using_dev_defaults %}
     <div class="info" style="font-size:0.84rem;">
-      <b>Local Development Mode:</b> Set <code>CROPVERIFY_OFFICER_USER</code> and <code>CROPVERIFY_OFFICER_PASS</code> before production deployment.
-      (Local dev credentials: <code>officer</code> / <code>cropverify-officer</code>)
+      <b>Local Development Mode:</b> Using local fallback credentials because <code>CROPVERIFY_OFFICER_USER</code> and <code>CROPVERIFY_OFFICER_PASS</code> are not configured. Set both environment variables and enable <code>CROPVERIFY_REQUIRE_PROD_AUTH=1</code> before production deployment.
     </div>
   {% endif %}
 
   <form method="post" action="/officer/login">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="next" value="{{ request.args.get('next', '/dashboard') }}">
     <label for="ouser">Officer Username</label>
     <input id="ouser" name="username" placeholder="Officer username" required>

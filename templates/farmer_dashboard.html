@@ -55,6 +55,7 @@
         <a href="/fields?edit={{ f.id }}" class="btn btn-secondary" style="padding:5px 10px; font-size:0.8rem;">Inspect / Edit</a>
         <a href="/claim/new?field_id={{ f.id }}" class="btn" style="padding:5px 10px; font-size:0.8rem;">Submit Claim</a>
         <form method="post" action="/fields/{{ f.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete field {{ f.name }}? Existing claims retain their original boundary snapshot.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="btn-secondary" style="padding:5px 10px; font-size:0.8rem;">Delete</button>
         </form>
       </td>
@@ -105,6 +106,7 @@
   <details>
     <summary style="cursor:pointer; font-weight:700; color:var(--primary-dark);">Update Farmer Profile</summary>
     <form method="post" action="/farmer/profile" style="margin-top:10px;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="row-inline">
         <div>
           <label for="pname">Farmer Name</label>

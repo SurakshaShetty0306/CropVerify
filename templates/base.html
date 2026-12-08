@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}CropVerify — AI-Assisted Crop Insurance Claim Verification{% endblock %}</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
@@ -19,10 +20,16 @@
         <a href="/farmer/dashboard" class="{{ 'active' if tab == 'farmer_dashboard' else '' }}">Farmer Dashboard</a>
         <a href="/fields" class="{{ 'active' if tab == 'fields' else '' }}">Register Field</a>
         <a href="/claim/new" class="{{ 'active' if tab == 'claim' else '' }}">Submit Claim</a>
-        <a href="/logout">Logout ({{ current_farmer.name }})</a>
+        <form method="post" action="/logout" class="nav-logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="nav-btn">Logout ({{ current_farmer.name }})</button>
+        </form>
       {% elif current_role == 'officer' %}
         <a href="/dashboard" class="{{ 'active' if tab == 'dashboard' else '' }}">Officer Dashboard</a>
-        <a href="/logout">Logout ({{ officer_user }})</a>
+        <form method="post" action="/logout" class="nav-logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="nav-btn">Logout ({{ officer_user }})</button>
+        </form>
       {% else %}
         <a href="/login" class="{{ 'active' if tab == 'login' else '' }}">Farmer Login</a>
         <a href="/officer/login" class="{{ 'active' if tab == 'officer' else '' }}">Officer Portal</a>

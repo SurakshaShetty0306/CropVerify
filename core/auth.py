@@ -4,6 +4,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -13,6 +14,9 @@ import urllib.parse
 import urllib.request
 import uuid
 from werkzeug.security import check_password_hash, generate_password_hash
+from . import security
+
+LOGGER = logging.getLogger("cropverify.auth")
 
 OTP_RESEND_COOLDOWN_SEC = 60
 OTP_WINDOW_SEC = 900
@@ -54,16 +58,11 @@ def to_e164(digits: str) -> str:
 
 
 def load_farmers(path: str) -> list:
-    if not os.path.exists(path):
-        return []
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+    return security.load_json_list(path)
 
 
 def save_farmers(path: str, rows: list):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(rows, fh, indent=2)
+    security.save_json_atomic(path, rows)
 
 
 def find_farmer_by_phone(path: str, phone: str):
@@ -85,66 +84,86 @@ def create_farmer(path: str, phone: str, name: str, password: str, district: str
         return None, "Farmer name is required."
     if len(password or "") < 6:
         return None, "Password must be at least 6 characters."
-    rows = load_farmers(path)
-    if any(r.get("phone") == norm for r in rows):
-        return None, "This mobile number is already registered. Please log in."
-    now = dt.datetime.now().isoformat(timespec="seconds")
-    farmer = {
-        "id": uuid.uuid4().hex[:8],
-        "phone": norm,
-        "name": name.strip(),
-        "district": (district or "").strip(),
-        "village": (village or "").strip(),
-        "preferred_crop": (preferred_crop or "Paddy").strip(),
-        "password_hash": generate_password_hash(password),
-        "created": now,
-        "updated": now,
-    }
-    rows.append(farmer)
-    save_farmers(path, rows)
+    with security.locked_json_file(path):
+        rows = load_farmers(path)
+        if any(r.get("phone") == norm for r in rows):
+            return None, "This mobile number is already registered. Please log in."
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        farmer = {
+            "id": uuid.uuid4().hex[:8],
+            "phone": norm,
+            "name": name.strip(),
+            "district": (district or "").strip(),
+            "village": (village or "").strip(),
+            "preferred_crop": (preferred_crop or "Paddy").strip(),
+            "password_hash": generate_password_hash(password),
+            "created": now,
+            "updated": now,
+        }
+        rows.append(farmer)
+        save_farmers(path, rows)
+    LOGGER.info("Farmer registered id=%s phone=%s", farmer["id"], security.mask_phone_for_log(norm))
     return farmer, None
 
 
 def authenticate_farmer(path: str, phone: str, password: str):
     farmer = find_farmer_by_phone(path, phone)
     if not farmer or not check_password_hash(farmer.get("password_hash", ""), password or ""):
+        LOGGER.warning("Farmer login failed phone=%s", security.mask_phone_for_log(normalize_phone(phone)))
         return None
+    LOGGER.info("Farmer login succeeded id=%s", farmer.get("id"))
     return farmer
 
 
 def update_farmer_profile(path: str, farmer_id: str, name: str, district: str = "", village: str = "", preferred_crop: str = "Paddy"):
-    rows = load_farmers(path)
-    target = next((f for f in rows if f.get("id") == farmer_id), None)
-    if not target:
-        return None, "Farmer profile not found."
     if not (name or "").strip():
         return None, "Farmer name cannot be empty."
-    target["name"] = name.strip()
-    target["district"] = (district or "").strip()
-    target["village"] = (village or "").strip()
-    target["preferred_crop"] = (preferred_crop or "Paddy").strip()
-    target["updated"] = dt.datetime.now().isoformat(timespec="seconds")
-    save_farmers(path, rows)
+    with security.locked_json_file(path):
+        rows = load_farmers(path)
+        target = next((f for f in rows if f.get("id") == farmer_id), None)
+        if not target:
+            return None, "Farmer profile not found."
+        target["name"] = name.strip()
+        target["district"] = (district or "").strip()
+        target["village"] = (village or "").strip()
+        target["preferred_crop"] = (preferred_crop or "Paddy").strip()
+        target["updated"] = dt.datetime.now().isoformat(timespec="seconds")
+        save_farmers(path, rows)
     return target, None
 
 
 # --- Officer Authorization ---
+_PLACEHOLDER_OFFICER_PASSWORDS = {"", "replace-with-strong-officer-password", "cropverify-officer"}
+
+
 def officer_env_configured() -> bool:
-    return bool(os.environ.get("CROPVERIFY_OFFICER_USER") and os.environ.get("CROPVERIFY_OFFICER_PASS"))
+    u = (os.environ.get("CROPVERIFY_OFFICER_USER") or "").strip()
+    p = os.environ.get("CROPVERIFY_OFFICER_PASS") or ""
+    if not u or not p:
+        return False
+    if security.is_strict_prod_mode() and p in _PLACEHOLDER_OFFICER_PASSWORDS:
+        return False
+    return True
 
 
 def officer_auth_blocked() -> bool:
-    return os.environ.get("CROPVERIFY_REQUIRE_PROD_AUTH") == "1" and not officer_env_configured()
+    return security.is_strict_prod_mode() and not officer_env_configured()
 
 
 def verify_officer(username: str, password: str) -> bool:
     if officer_auth_blocked():
+        LOGGER.warning("Officer login blocked: strict prod auth enabled without valid env credentials.")
         return False
-    expected_user = os.environ.get("CROPVERIFY_OFFICER_USER") or "officer"
+    expected_user = (os.environ.get("CROPVERIFY_OFFICER_USER") or "officer").strip()
     expected_pass = os.environ.get("CROPVERIFY_OFFICER_PASS") or "cropverify-officer"
     u_ok = hmac.compare_digest((username or "").strip(), expected_user)
     p_ok = hmac.compare_digest(password or "", expected_pass)
-    return u_ok and p_ok
+    ok = u_ok and p_ok
+    if ok:
+        LOGGER.info("Officer login succeeded user=%s", expected_user)
+    else:
+        LOGGER.warning("Officer login failed user=%s", (username or "").strip()[:32] or "<empty>")
+    return ok
 
 
 # --- Real SMS OTP Provider Integration (Twilio Verify v2) ---

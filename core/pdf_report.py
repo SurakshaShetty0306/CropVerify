@@ -85,7 +85,11 @@ def _gps_area_drawing(claim: dict) -> Drawing:
     d = Drawing(w, h)
     d.add(Rect(0, 0, w, h, fillColor=colors.HexColor("#f7faf8"), strokeColor=colors.HexColor("#cbd5e1"), strokeWidth=0.8))
 
-    lat0, lon0 = claim["field"][0], claim["field"][1]
+    field_pt = claim.get("field")
+    if not (isinstance(field_pt, (list, tuple)) and len(field_pt) >= 2):
+        d.add(String(16, h / 2, "Field GPS coordinates unavailable.", fontSize=9, fillColor=colors.HexColor("#52665a")))
+        return d
+    lat0, lon0 = float(field_pt[0]), float(field_pt[1])
     cos_lat = max(1e-6, math.cos(math.radians(lat0)))
     to_m = lambda pt: ((pt[1] - lon0) * 111320.0 * cos_lat, (pt[0] - lat0) * 111320.0)
 
@@ -157,7 +161,10 @@ def _fetch_tile(url):
 
 def _build_static_gps_map(claim: dict, width=540, height=300):
     """Render a real Esri Satellite (or OSM fallback) geographic map with polygon, 30m buffer, and GPS pins."""
-    lat0, lon0 = float(claim["field"][0]), float(claim["field"][1])
+    field_pt = claim.get("field")
+    if not (isinstance(field_pt, (list, tuple)) and len(field_pt) >= 2):
+        return None, None
+    lat0, lon0 = float(field_pt[0]), float(field_pt[1])
     poly = claim.get("field_polygon") or []
     pts = [(lat0, lon0)]
     if len(poly) >= 3:
@@ -304,20 +311,19 @@ def _ndvi_trend_drawing(series: list, baseline) -> Drawing | None:
 
 def _oriented_rl_image(pth: str, width: float, height: float) -> RLImage:
     """Return a ReportLab proportional image honoring EXIF orientation without modifying the source file."""
-    try:
-        with PILImage.open(pth) as im:
-            ex = im.getexif()
-            ori = ex.get(274) if ex else None
-            if ori not in (None, 1):
-                transposed = PILImageOps.exif_transpose(im)
-                if transposed is not None:
-                    out_im = transposed if transposed.mode in ("RGB", "L") else transposed.convert("RGB")
-                    buf = io.BytesIO()
-                    out_im.save(buf, format="PNG")
-                    buf.seek(0)
-                    return RLImage(buf, width=width, height=height, kind="proportional")
-    except Exception:
-        pass
+    with PILImage.open(pth) as im:
+        im.verify()
+    with PILImage.open(pth) as im:
+        ex = im.getexif()
+        ori = ex.get(274) if ex else None
+        if ori not in (None, 1):
+            transposed = PILImageOps.exif_transpose(im)
+            if transposed is not None:
+                out_im = transposed if transposed.mode in ("RGB", "L") else transposed.convert("RGB")
+                buf = io.BytesIO()
+                out_im.save(buf, format="PNG")
+                buf.seek(0)
+                return RLImage(buf, width=width, height=height, kind="proportional")
     return RLImage(pth, width=width, height=height, kind="proportional")
 
 
@@ -348,10 +354,10 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     story.append(Spacer(1, 6))
 
     story.append(Paragraph("1. Claim Details &amp; Combined Evidence Assessment", h2))
-    from .satellite import describe_acquisition_timing
+    from .satellite import derive_data_mode, describe_acquisition_timing
     sat_timing = describe_acquisition_timing(sat.get("selected_date"), claim.get("damage_date"))
     timing_tag = f" [{sat_timing['timing']}]" if sat_timing.get("timing") else ""
-    data_mode_top = sat.get("data_mode") or ("UNAVAILABLE DATA" if sat.get("unavailable") else "LIVE SATELLITE DATA")
+    data_mode_top = derive_data_mode(sat)
     sat_brief = (
         f"{data_mode_top} ({sat.get('source') or '-'}); "
         + (f"Date {sat.get('selected_date')}{timing_tag}, Mean NDVI {sat.get('mean_ndvi')}, Trend {tr.get('status')}"
@@ -465,12 +471,19 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     ]
     present_imgs = [(pth, cap) for pth, cap in img_paths if os.path.exists(pth)]
     if present_imgs:
+        valid_cells, valid_caps = [], []
         col_w = (174.0 / len(present_imgs)) * mm
         img_w = col_w - 4.0 * mm
         img_h = 34.0 * mm if len(present_imgs) >= 4 else 40.0 * mm
-        img_cells = [_oriented_rl_image(pth, width=img_w, height=img_h) for pth, _ in present_imgs]
-        cap_cells = [Paragraph(cap, body) for _, cap in present_imgs]
-        story.append(Table([img_cells, cap_cells], colWidths=[col_w] * len(present_imgs)))
+        for pth, cap in present_imgs:
+            try:
+                valid_cells.append(_oriented_rl_image(pth, width=img_w, height=img_h))
+                valid_caps.append(Paragraph(cap, body))
+            except Exception:
+                pass
+        if valid_cells:
+            col_w = (174.0 / len(valid_cells)) * mm
+            story.append(Table([valid_cells, valid_caps], colWidths=[col_w] * len(valid_cells)))
     story.append(Spacer(1, 8))
 
     story.append(Paragraph("3. GPS Map &amp; Analysis Area", h2))
@@ -536,7 +549,7 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     story.append(Spacer(1, 8))
 
     story.append(Paragraph("4. Satellite Analysis &amp; Provenance (Sentinel-2 NDVI)", h2))
-    data_mode = sat.get("data_mode") or ("UNAVAILABLE DATA" if sat.get("unavailable") else "LIVE SATELLITE DATA")
+    data_mode = derive_data_mode(sat)
     geom_meta = sat.get("analysis_geometry") or {}
     geom_status = geom_meta.get("status_label") or ("Verified registered polygon" if claim.get("field_polygon") else "Approximate GPS buffer")
     geom_label = f"{geom_status} — {geom_meta.get('label') or ('Registered Field Polygon' if claim.get('field_polygon') else 'Approximate 30 m GPS Buffer (not a verified farm boundary)')}"
@@ -598,7 +611,9 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     if sat.get("series"):
         s_rows = [["Date", "Mean NDVI", "Min", "Max", "Clear %", "Quality"]]
         for s in sat["series"][:18]:
-            s_rows.append([s["date"], str(s["ndvi"]), str(s.get("min_ndvi", "-")), str(s.get("max_ndvi", "-")), f"{round(s['clear_frac'] * 100)}%", s.get("status", "-")])
+            cf = s.get("clear_frac")
+            cf_str = f"{round(cf * 100)}%" if cf is not None else "-"
+            s_rows.append([str(s.get("date") or "-"), str(s.get("ndvi") if s.get("ndvi") is not None else "-"), str(s.get("min_ndvi") if s.get("min_ndvi") is not None else "-"), str(s.get("max_ndvi") if s.get("max_ndvi") is not None else "-"), cf_str, str(s.get("status") or "-")])
         st = Table(s_rows, colWidths=[28 * mm, 26 * mm, 24 * mm, 24 * mm, 24 * mm, 32 * mm])
         st.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#134e2e")),

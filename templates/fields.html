@@ -141,6 +141,7 @@
         <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:0.8rem;" onclick="loadFieldForEdit('{{ f.id }}')">Inspect / Edit</button>
         <a href="/claim/new?field_id={{ f.id }}" class="btn" style="padding:5px 10px; font-size:0.8rem;">Submit Claim</a>
         <form method="post" action="/fields/{{ f.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete field {{ f.name }}? Existing claims keep their saved boundary snapshot.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="btn-secondary" style="padding:5px 10px; font-size:0.8rem;">Delete</button>
         </form>
       </td>
@@ -155,6 +156,10 @@
 <script>
 const REGISTERED_FIELDS = {{ fields | tojson }};
 const INITIAL_EDIT_ID = {{ (edit_field.id if edit_field else none) | tojson }};
+function getCsrfToken() {
+  const m = document.querySelector('meta[name="csrf-token"]');
+  return m ? m.getAttribute('content') : '';
+}
 
 let editingFieldId = null;
 let corners = [];
@@ -420,7 +425,7 @@ function scheduleServerValidation() {
     try {
       const r = await fetch('/api/fields/validate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
         body: JSON.stringify({ polygon: corners })
       });
       if (r.ok) updatePreviewUI(await r.json());
@@ -571,7 +576,7 @@ async function saveField() {
   const url = editingFieldId ? ('/fields/' + encodeURIComponent(editingFieldId) + '/update') : '/fields';
   const r = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
     body: JSON.stringify({
       name,
       farmer: document.getElementById('farmer').value.trim(),

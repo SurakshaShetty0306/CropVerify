@@ -57,7 +57,23 @@ def isolated_client(tmp_path):
     A.ALLOW_UPLOAD = True
     satellite._stac = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline unit test"))
     try:
+        A.clear_rate_limits()
         cl = A.app.test_client()
+        orig_post = cl.post
+
+        def _post_with_csrf(*args, **kwargs):
+            headers = dict(kwargs.pop("headers", None) or {})
+            if not any(k.lower() == "x-csrf-token" for k in headers):
+                with cl.session_transaction() as sess:
+                    tok = sess.get("_csrf_token")
+                    if not tok:
+                        import secrets
+                        tok = secrets.token_urlsafe(32)
+                        sess["_csrf_token"] = tok
+                headers["X-CSRF-Token"] = tok
+            return orig_post(*args, headers=headers, **kwargs)
+
+        cl.post = _post_with_csrf
         assert cl.post("/register", data={
             "name": "Phase2 Boundary Farmer",
             "phone": "9845550001",
@@ -172,7 +188,7 @@ def test_polygon_storage_edit_preserves_historical_claims(isolated_client):
     assert claims[0]["id"] == "CLM-SNAP-1" and claims[0]["field_polygon"] == orig_poly
 
     # Cross-farmer protection on update route
-    cl.get("/logout")
+    cl.post("/logout")
     cl.post("/register", data={"name": "Other Farmer", "phone": "9845550002", "password": "fieldpass2"})
     assert cl.post(f"/fields/{fid}/update", json={"name": "Hijack", "polygon": new_poly}).status_code == 403
 

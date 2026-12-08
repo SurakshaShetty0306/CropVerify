@@ -11,6 +11,7 @@
     <h2>Farmer Login</h2>
     <p class="muted">Log in with your registered mobile number to access your profile, registered fields, and claim submissions.</p>
     <form method="post" action="/login">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="next" value="{{ request.args.get('next', '/farmer/dashboard') }}">
       <label for="lphone">Registered Mobile Number</label>
       <input id="lphone" name="phone" placeholder="10-digit mobile number" required>
@@ -45,6 +46,7 @@
     <h2>Register Farmer Account</h2>
     <p class="muted">Create a farmer profile to register agricultural fields and submit crop insurance claims.</p>
     <form method="post" action="/register">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label for="rname">Full Name</label>
       <input id="rname" name="name" placeholder="e.g. Ramesh Shetty" required>
       <label for="rphone">Mobile Number</label>
@@ -78,6 +80,10 @@
 
 {% if otp_status.configured %}
 <script>
+function getCsrfToken() {
+  const m = document.querySelector('meta[name="csrf-token"]');
+  return m ? m.getAttribute('content') : '';
+}
 let otpCooldownTimer = null;
 function startOtpCooldown(sec) {
   const btn = document.getElementById('sendOtpBtn');
@@ -101,7 +107,7 @@ async function sendOtp() {
   const phone = document.getElementById('otpPhone').value.trim();
   const msgEl = document.getElementById('otpMsg');
   msgEl.textContent = 'Requesting SMS OTP...';
-  const r = await fetch('/auth/otp/request', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ phone }) });
+  const r = await fetch('/auth/otp/request', { method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken()}, body: JSON.stringify({ phone }) });
   const j = await r.json();
   if (j.ok) {
     msgEl.textContent = 'OTP sent to ' + j.to + '. Enter the SMS code above.';
@@ -115,7 +121,7 @@ async function verifyOtp() {
   const code = document.getElementById('otpCode').value.trim();
   const msgEl = document.getElementById('otpMsg');
   msgEl.textContent = 'Verifying OTP...';
-  const r = await fetch('/auth/otp/verify', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ phone, code }) });
+  const r = await fetch('/auth/otp/verify', { method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken()}, body: JSON.stringify({ phone, code }) });
   const j = await r.json();
   if (j.url) location = j.url;
   else msgEl.textContent = j.error || 'Invalid OTP.';
