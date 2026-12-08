@@ -310,14 +310,15 @@ def _ndvi_trend_drawing(series: list, baseline) -> Drawing | None:
 
 
 def _oriented_rl_image(pth: str, width: float, height: float) -> RLImage:
-    """Return a ReportLab proportional image honoring EXIF orientation without modifying the source file."""
+    """Return a ReportLab proportional image honoring EXIF orientation and WebP compatibility without altering the file."""
     with PILImage.open(pth) as im:
         im.verify()
     with PILImage.open(pth) as im:
+        fmt = (im.format or "").upper()
         ex = im.getexif()
         ori = ex.get(274) if ex else None
-        if ori not in (None, 1):
-            transposed = PILImageOps.exif_transpose(im)
+        if ori not in (None, 1) or fmt == "WEBP":
+            transposed = PILImageOps.exif_transpose(im) if ori not in (None, 1) else im
             if transposed is not None:
                 out_im = transposed if transposed.mode in ("RGB", "L") else transposed.convert("RGB")
                 buf = io.BytesIO()
@@ -325,6 +326,20 @@ def _oriented_rl_image(pth: str, width: float, height: float) -> RLImage:
                 buf.seek(0)
                 return RLImage(buf, width=width, height=height, kind="proportional")
     return RLImage(pth, width=width, height=height, kind="proportional")
+
+
+def _resolve_claim_photo_path(claim: dict, upload_dir: str) -> str:
+    cid = claim["id"]
+    explicit = (claim.get("photo") or {}).get("photo_file") or claim.get("photo_file")
+    if isinstance(explicit, str) and explicit and "/" not in explicit and "\\" not in explicit and ".." not in explicit:
+        cand = os.path.join(upload_dir, explicit)
+        if os.path.exists(cand):
+            return cand
+    for ext in (".jpg", ".png", ".webp"):
+        cand = os.path.join(upload_dir, f"{cid}{ext}")
+        if os.path.exists(cand):
+            return cand
+    return os.path.join(upload_dir, f"{cid}.jpg")
 
 
 def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
@@ -464,7 +479,7 @@ def build_claim_pdf(claim: dict, upload_dir: str) -> bytes:
     story.append(Spacer(1, 6))
 
     img_paths = [
-        (os.path.join(upload_dir, f"{claim['id']}.jpg"), "Submitted Crop Photo"),
+        (_resolve_claim_photo_path(claim, upload_dir), "Submitted Crop Photo"),
         (os.path.join(upload_dir, f"{claim['id']}_ela.png"), "Global ELA Heatmap"),
         (os.path.join(upload_dir, f"{claim['id']}_reg_ela.png"), "4x4 Regional ELA Grid"),
         (os.path.join(upload_dir, f"{claim['id']}_tamper_loc.png"), "CNN Tamper Localization"),

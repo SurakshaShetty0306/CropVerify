@@ -220,9 +220,26 @@ def _safe_csv_cell(val):
     return s
 
 
+def _claim_photo_filename(claim_row: dict, upload_dir: str | None = None) -> str:
+    """Resolve stored photo filename cleanly while staying backward-compatible with legacy .jpg claims."""
+    cid = claim_row.get("id") or ""
+    photo_meta = claim_row.get("photo") or {}
+    explicit = photo_meta.get("photo_file") or claim_row.get("photo_file")
+    if isinstance(explicit, str) and _ASSET_NAME_RE.fullmatch(explicit) and ".." not in explicit:
+        if explicit.startswith(f"{cid}."):
+            return explicit
+    up_root = upload_dir or UP
+    for ext in (".jpg", ".png", ".webp"):
+        cand = f"{cid}{ext}"
+        if os.path.isfile(os.path.join(up_root, cand)):
+            return cand
+    return f"{cid}.jpg"
+
+
 def _allowed_claim_assets(claim_row: dict) -> set[str]:
     cid = claim_row.get("id") or ""
     allowed = {
+        _claim_photo_filename(claim_row),
         f"{cid}.jpg",
         f"{cid}_ela.png",
         f"{cid}_reg_ela.png",
@@ -1009,13 +1026,16 @@ def submit():
         gres["time_ok"] = None
 
     result = fusion.fuse(photo, gres, sat, source, True, claim_id=cid)
+    photo_ext = security.detect_validated_image_extension(data)
+    photo_filename = f"{cid}{photo_ext}"
+    photo["photo_file"] = photo_filename
 
     with _CLAIMS_LOCK:
         latest_rows = load()
         if any(r["id"] == cid for r in latest_rows):
             return jsonify(error=f"Claim ID '{cid}' already exists. Use a unique Claim ID."), 400
 
-        with open(os.path.join(UP, f"{cid}.jpg"), "wb") as out_img:
+        with open(os.path.join(UP, photo_filename), "wb") as out_img:
             out_img.write(data)
         ela_img.save(os.path.join(UP, f"{cid}_ela.png"))
         reg_img = forensics.render_regional_ela(ela_img, photo["regional_ela"])
@@ -1096,6 +1116,7 @@ def claim(cid):
         "report.html",
         tab=tab_name,
         c=c,
+        photo_asset_name=_claim_photo_filename(c),
         workflow_status=claim_workflow_status(c),
         valid_series=valid_series,
         sat_timing=sat_timing,
@@ -1169,7 +1190,9 @@ def claim_asset(cid, asset_name):
         inside = False
     if not inside or not os.path.isfile(full_path):
         abort(404)
-    resp = send_from_directory(base_dir, asset_name)
+    ext = os.path.splitext(asset_name)[1].lower()
+    explicit_mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(ext)
+    resp = send_from_directory(base_dir, asset_name, mimetype=explicit_mime)
     resp.headers["Cache-Control"] = "private, no-store"
     return resp
 

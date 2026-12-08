@@ -612,3 +612,82 @@ def test_phase4c_audit_trail_remarks_and_report_consistency(isolated_env, caplog
     assert "CLM_LEG" in log_text
     assert off_pass not in log_text
     assert A.app.secret_key not in log_text
+
+
+def test_phase4b_upload_format_extension_mime_and_legacy_compat(isolated_env):
+    cl = A.app.test_client()
+    tok = _extract_input_csrf(cl.get("/login").data.decode("utf-8"))
+    cl.post("/register", data={"csrf_token": tok, "name": "Format Farmer", "phone": "9845007788", "password": "pass1234"})
+    csrf = _extract_meta_csrf(cl.get("/farmer/dashboard").data.decode("utf-8"))
+
+    def _encode_fmt(fmt: str, seed: int) -> bytes:
+        im = Image.new("RGB", (320, 240), (60 + seed * 20, 140, 70))
+        d = ImageDraw.Draw(im)
+        d.rectangle([25, 25, 190, 175], fill=(130, 180, 90))
+        buf = io.BytesIO()
+        im.save(buf, fmt)
+        return buf.getvalue()
+
+    cases = [
+        ("CLM_FMT_JPG", _encode_fmt("JPEG", 0), "field.jpg", ".jpg", "image/jpeg"),
+        ("CLM_FMT_PNG", _encode_fmt("PNG", 1), "field.png", ".png", "image/png"),
+        ("CLM_FMT_PNG_REN", _encode_fmt("PNG", 2), "spoofed_name.jpg", ".png", "image/png"),
+        ("CLM_FMT_WEBP", _encode_fmt("WEBP", 3), "field.webp", ".webp", "image/webp"),
+    ]
+
+    for cid, payload, upload_name, exp_ext, exp_mime in cases:
+        r_sub = cl.post("/submit", headers={"X-CSRF-Token": csrf}, data={
+            "claim_id": cid,
+            "photo": (io.BytesIO(payload), upload_name),
+            "field_lat": "13.34",
+            "field_lon": "74.74",
+            "damage_date": "2026-10-20",
+            "source": "upload",
+        }, content_type="multipart/form-data")
+        assert r_sub.status_code == 200, f"Submit failed for {cid}: {r_sub.data}"
+
+        exp_fname = f"{cid}{exp_ext}"
+        stored_path = os.path.join(A.UP, exp_fname)
+        assert os.path.isfile(stored_path) and open(stored_path, "rb").read() == payload
+        if exp_ext != ".jpg":
+            assert not os.path.exists(os.path.join(A.UP, f"{cid}.jpg"))
+
+        saved_row = next(r for r in A.load() if r["id"] == cid)
+        assert saved_row["photo"]["photo_file"] == exp_fname
+
+        rep_html = cl.get(f"/claim/{cid}").data.decode("utf-8")
+        assert f"/claim/{cid}/asset/{exp_fname}" in rep_html
+
+        r_asset = cl.get(f"/claim/{cid}/asset/{exp_fname}")
+        assert r_asset.status_code == 200 and r_asset.data == payload
+        assert (r_asset.headers.get("Content-Type") or "").lower().startswith(exp_mime)
+        assert r_asset.headers.get("X-Content-Type-Options") == "nosniff"
+        if exp_ext != ".jpg":
+            assert cl.get(f"/claim/{cid}/asset/{cid}.jpg").status_code == 404
+
+        r_pdf = cl.get(f"/claim/{cid}/pdf")
+        assert r_pdf.status_code == 200
+        doc = pymupdf.open(stream=r_pdf.data, filetype="pdf")
+        assert len(doc) >= 1 and cid in "\n".join(p.get_text() for p in doc)
+
+    # Backward compatibility: legacy claim missing photo_file key still serves <cid>.jpg and renders PDF
+    legacy_jpg = _encode_fmt("JPEG", 4)
+    (isolated_env / "uploads" / "CLM_OLD_JPG.jpg").write_bytes(legacy_jpg)
+    rows = A.load()
+    me = next(r for r in A.load() if r["id"] == "CLM_FMT_JPG")["farmer_id"]
+    rows.append({
+        "id": "CLM_OLD_JPG",
+        "farmer_id": me,
+        "created": "2026-10-01T10:00:00",
+        "damage_date": "2026-10-01",
+        "source": "upload",
+        "field": [13.34, 74.74],
+        "photo": {"verdict": "Camera EXIF present", "ela_score": 0.02, "ela_flag": False, "size": [320, 240], "format": "JPEG", "exif": {}, "sha256": "d" * 64},
+        "gps": {"phone_inside": True},
+        "satellite": {"unavailable": True, "trend": {"status": "UNAVAILABLE"}},
+        "result": {"score": 0, "level": "Low", "reasons": [], "notes": []},
+    })
+    A.save(rows)
+    assert f"/claim/CLM_OLD_JPG/asset/CLM_OLD_JPG.jpg" in cl.get("/claim/CLM_OLD_JPG").data.decode("utf-8")
+    assert cl.get("/claim/CLM_OLD_JPG/asset/CLM_OLD_JPG.jpg").data == legacy_jpg
+    assert cl.get("/claim/CLM_OLD_JPG/pdf").status_code == 200

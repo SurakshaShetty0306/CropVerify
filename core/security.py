@@ -25,6 +25,12 @@ _PIL_PIXELS_LOCK = threading.Lock()
 
 _SAFE_UPLOAD_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".mpo", ".jfif"}
 _SAFE_IMAGE_FORMATS = {"JPEG", "MPO", "PNG", "WEBP"}
+_FORMAT_TO_EXTENSION = {
+    "JPEG": ".jpg",
+    "MPO": ".jpg",
+    "PNG": ".png",
+    "WEBP": ".webp",
+}
 _MAX_IMAGE_PIXELS = 45_000_000
 
 
@@ -274,6 +280,26 @@ def validate_uploaded_image_bytes(data: bytes, filename: str | None = None) -> t
         finally:
             Image.MAX_IMAGE_PIXELS = prev_max
     return True, None
+
+
+def detect_validated_image_extension(data: bytes) -> str:
+    """Return canonical file extension ('.jpg', '.png', '.webp') matching actual decoded image format."""
+    if not data:
+        return ".jpg"
+    import io
+    from PIL import Image
+
+    with _PIL_PIXELS_LOCK:
+        prev_max = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS
+        try:
+            with Image.open(io.BytesIO(data)) as img:
+                fmt = (img.format or "").upper()
+                return _FORMAT_TO_EXTENSION.get(fmt, ".jpg")
+        except Exception:
+            return ".jpg"
+        finally:
+            Image.MAX_IMAGE_PIXELS = prev_max
 
 
 class _LoginAttemptGuard:
